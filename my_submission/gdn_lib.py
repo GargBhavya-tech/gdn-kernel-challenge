@@ -6,7 +6,9 @@ import torch
 
 from gdnbench.cuda import load_cuda
 
-_lib = load_cuda([os.path.join(os.path.dirname(os.path.abspath(__file__)), "gdn_kernels.cu")], name="gdn_kernels")
+STATE_BITS = 16                          # format of the decode state: 16 = fp16, 8 = int8
+_lib = load_cuda([os.path.join(os.path.dirname(os.path.abspath(__file__)), "gdn_kernels.cu")], name="gdn_kernels",
+                 extra_flags=[f"-DSTATE_BITS={STATE_BITS}"])
 
 
 def _bind(name, argtypes):

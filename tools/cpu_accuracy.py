@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Accuracy of backbone approximations, on the CPU, without the GPU kernels. Run from the project root.
 
-    python tools/cpu_accuracy.py weights|state [rows] [tokens]
+    python tools/cpu_accuracy.py weights|state|lowrank [rows] [tokens]
 
 The base model (bf16, reference kernels) and every variant run the same text side by side, one layer at a time (weights
 are read from disk per layer, so memory stays small). Matmuls are computed in fp32 and rounded to the variant's format.
@@ -99,8 +99,8 @@ def attn_layer(V, x, L):
     return V.lin(out, L["o"])
 
 
-def run(variants, tok, skip=0):
-    """variants[0] is the base. tok [B, T]; positions < skip are not scored."""
+def run(variants, tok, first=0):
+    """variants[0] is the base. tok [B, T]; rows before `first` are not scored."""
     W, t0 = Weights(), time.time()
     emb = W["embed_tokens.weight"]
     hs = [emb[tok].clone() for _ in variants]
@@ -124,7 +124,7 @@ def run(variants, tok, skip=0):
             hs[j] = h + V.lin(F.silu(V.lin(x, M["gate"])) * V.lin(x, M["up"]), M["down"])
         print(f"layer {i + 1}/{d.n_layers} {time.time() - t0:.0f} s", flush=True)
     nf = W["norm.weight"]
-    hs = [rmsnorm_zc(h, nf, d.eps)[:, skip:].reshape(-1, d.hidden).float() for h in hs]
+    hs = [rmsnorm_zc(h, nf, d.eps)[first:].reshape(-1, d.hidden).float() for h in hs]
     quants = {V.quant for V in variants}
     for j in range(0, hs[0].shape[0], 128):
         ys = [torch.empty(len(h[j:j + 128]), d.vocab) for h in hs]
@@ -147,9 +147,10 @@ def run(variants, tok, skip=0):
 
 
 # ------------------------------------------------------------------------------------------------ deferred decode
-def lazy(M, fmt):
+def lazy(M, fmt, rank_q=0, rank_k=0):
     """gdn_decode_lazy with fold period M and a column-scaled base in fp16 (fmt 16) or intN (fmt 8, 6, 4); fmt 32: fp32.
-    Starts from S = 0; all heads and sequences fold in step."""
+    Starts from S = 0; all heads and sequences fold in step. rank_q, rank_k: read the base only through a fixed basis of that
+    rank per head (PCA of q or k over the first half of the rows), a simple form of the published sketch / low-rank reads."""
     def enc(n):
         mx = n.abs().amax(-2).clamp(min=1e-30)
         x = n / mx[..., None, :]
@@ -163,6 +164,11 @@ def lazy(M, fmt):
     def f(qkv, a, b, A, dt):
         q, k, v, g, be = R.prepare(qkv, a, b, A, dt)
         B, T, H, D = q.shape
+
+        def basis(x, r):
+            y = x[:B // 2].transpose(0, 2).reshape(H, -1, D)
+            return torch.linalg.eigh(y.transpose(1, 2) @ y)[1][..., -r:]
+        Pq, Pk = (basis(x, r) if r else None for x, r in ((q, rank_q), (k, rank_k)))
         Sq, cs = torch.zeros(B, H, D, D), torch.zeros(B, H, D)
         o = torch.empty(B, T, H, D)
         pk, pd, om = torch.zeros(B, H, M, D), torch.zeros(B, H, M, D), torch.zeros(B, H, M)
@@ -170,7 +176,9 @@ def lazy(M, fmt):
             qt, kt, vt = q[:, t], k[:, t], v[:, t]
             dec, bt, s = g[:, t].exp()[..., None], be[:, t][..., None], t % M
             qk = torch.stack((qt, kt), -2)                                  # [B, H, 2, D]
-            r = cs[..., None, :] * (qk @ Sq) + (om[..., None, :] * (qk @ pk.transpose(-1, -2))) @ pd
+            rd = qk if Pq is None and Pk is None else torch.stack(
+                [z if P is None else (z[..., None, :] @ P @ P.transpose(1, 2))[..., 0, :] for z, P in ((qt, Pq), (kt, Pk))], -2)
+            r = cs[..., None, :] * (rd @ Sq) + (om[..., None, :] * (qk @ pk.transpose(-1, -2))) @ pd
             dl = (vt - dec * r[..., 1, :]) * bt
             o[:, t] = dec * r[..., 0, :] + dl * (qt * kt).sum(-1, keepdim=True)
             cs, om = cs * dec, om * dec
@@ -213,6 +221,11 @@ if __name__ == "__main__":
               Variant("int8 bf16, fp16 logits", noise=e, quant=g64, logits=FP),
               Variant("int8 bf16, fp32 logits", noise=e, quant=g64, logits=torch.float32),
               Variant("int8 fp16, fp16 logits", mm=FP, noise=e, quant=g64)]
+    elif mode == "lowrank":
+        def lr(q, k):
+            return Variant(f"read rank q {q or 128}, k {k or 128}", noise=e, logits=FP, gdn=lazy(9, 16, q, k))
+        run([Variant("base"), lr(0, 0), lr(96, 0), lr(64, 0), lr(32, 0), lr(64, 64), lr(96, 96)], tok, first=B // 2)
+        sys.exit()
     else:
         def mk(M, f):
             fmt = "fp%d" % f if f >= 16 else "int%d" % f

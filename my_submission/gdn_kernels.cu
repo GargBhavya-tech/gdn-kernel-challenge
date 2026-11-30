@@ -463,8 +463,20 @@ __global__ void swiglu_kernel(const u64* __restrict__ in, u64* __restrict__ out,
 // LAZY pending rank-1 updates. A step only decays cs and om and appends one update. Every LAZY-th step of a layer folds
 // the pending updates into Sq; layers have different phases, so every step costs the same. om = 0 marks unused entries.
 constexpr int LAZY = 9;
+#ifndef STATE_BITS
+#define STATE_BITS 16                // base format: 16 = fp16, 8 = int8 (value * 127)
+#endif
+#if STATE_BITS == 8
+typedef signed char state_t;
+__device__ __forceinline__ float st_load(state_t x) { return (float)x * (1.f / 127.f); }
+__device__ __forceinline__ state_t st_store(float x) { return (state_t)rintf(x * 127.f); }
+#else
+typedef u16 state_t;
+__device__ __forceinline__ float st_load(state_t x) { return half_bits(x); }
+__device__ __forceinline__ state_t st_store(float x) { return __half_as_ushort(__float2half(x)); }
+#endif
 
-__global__ void gdn_pack_kernel(const float* __restrict__ S, u16* __restrict__ Sq, float* __restrict__ cs,
+__global__ void gdn_pack_kernel(const float* __restrict__ S, state_t* __restrict__ Sq, float* __restrict__ cs,
                                 float* __restrict__ om) {
     const size_t idx = blockIdx.x;
     const int t = threadIdx.x;
@@ -475,7 +487,7 @@ __global__ void gdn_pack_kernel(const float* __restrict__ S, u16* __restrict__ S
     for (int i = 0; i < D; ++i) mx = fmaxf(mx, fabsf(s[i]));
     const float inv = mx > 1e-30f ? 1.f / mx : 0.f;
 #pragma unroll
-    for (int i = 0; i < D; ++i) Sq[idx * D * D + i * D + t] = __half_as_ushort(__float2half(s[i] * inv));
+    for (int i = 0; i < D; ++i) Sq[idx * D * D + i * D + t] = st_store(s[i] * inv);
     cs[idx * D + t] = mx;
     if (t < LAZY) om[idx * LAZY + t] = 0.f;
 }
@@ -600,7 +612,7 @@ __device__ __forceinline__ float conv_step(const u16* p, u64* state, const u64* 
 
 template <int F>
 __global__ void gdn_layer_kernel(const u16* __restrict__ p, u64* __restrict__ conv, const u64* __restrict__ conv_w,
-                                 const float* __restrict__ A_log, const float* __restrict__ dt, u16* __restrict__ Sq,
+                                 const float* __restrict__ A_log, const float* __restrict__ dt, state_t* __restrict__ Sq,
                                  float* __restrict__ cs, u16* __restrict__ pk, float* __restrict__ pd, float* __restrict__ om,
                                  const long long* __restrict__ pos, const float* __restrict__ norm_w, u16* __restrict__ y,
                                  int phase, float eps) {
@@ -615,14 +627,14 @@ __global__ void gdn_layer_kernel(const u16* __restrict__ p, u64* __restrict__ co
     const u16* row = p + bi * 8224;
     const int col = h * D + t;
     u64* cst = conv + bi * 6144 + col;
-    u16* sp = Sq + idx * D * D + t;
+    state_t* sp = Sq + idx * D * D + t;
     u16* kp = pk + idx * LAZY * D + t;
     float* dp = pd + idx * LAZY * D + t;
     const int slot = (int)((*pos + phase) % LAZY);
 
     float s[D], kj[LAZY], dj[LAZY], w[LAZY], acc[3 + 2 * LAZY];
 #pragma unroll
-    for (int i = 0; i < D; ++i) s[i] = half_bits(sp[i * D]);
+    for (int i = 0; i < D; ++i) s[i] = st_load(sp[i * D]);
     const float c = cs[idx * D + t];
     u16 k_raw, unused;
     const float q = conv_step<F>(row + col, cst, conv_w + col, &unused);
@@ -706,7 +718,7 @@ __global__ void gdn_layer_kernel(const u16* __restrict__ p, u64* __restrict__ co
     }
     const float sc = mx > 1e-30f ? 1.f / mx : 0.f;
 #pragma unroll
-    for (int i = 0; i < D; ++i) sp[i * D] = __half_as_ushort(__float2half(s[i] * sc));
+    for (int i = 0; i < D; ++i) sp[i * D] = st_store(s[i] * sc);
     cs[idx * D + t] = mx;
     if (t < LAZY) om[idx * LAZY + t] = 0.f;
 }
@@ -889,13 +901,13 @@ extern "C" int gdn_layer_launch(const void* p, void* conv, const void* conv_w, c
                                 void* cs, void* pk, void* pd, void* om, const void* pos, const void* norm_w, void* y, int B,
                                 float eps, int phase, int fmt, void* stream) {
     LAUNCH(gdn_layer_kernel, B * H, D, (const u16*)p, (u64*)conv, (const u64*)conv_w, (const float*)A_log, (const float*)dt,
-           (u16*)Sq, (float*)cs, (u16*)pk, (float*)pd, (float*)om, (const long long*)pos, (const float*)norm_w, (u16*)y, phase,
+           (state_t*)Sq, (float*)cs, (u16*)pk, (float*)pd, (float*)om, (const long long*)pos, (const float*)norm_w, (u16*)y, phase,
            eps);
     return (int)cudaGetLastError();
 }
 
 extern "C" int gdn_pack_launch(const void* S, void* Sq, void* cs, void* om, int B, void* stream) {
-    gdn_pack_kernel<<<B * H, D, 0, (cudaStream_t)stream>>>((const float*)S, (u16*)Sq, (float*)cs, (float*)om);
+    gdn_pack_kernel<<<B * H, D, 0, (cudaStream_t)stream>>>((const float*)S, (state_t*)Sq, (float*)cs, (float*)om);
     return (int)cudaGetLastError();
 }
 

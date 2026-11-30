@@ -116,3 +116,24 @@ if __name__ == "__main__":
         check(f"decode layer fmt {fmt}: conv state", cb, cr, 0)
         check(f"decode layer fmt {fmt}: fused vs reference", yb, yr, 1e-2)
         check(f"decode layer fmt {fmt}: base state", sb[0], sa[0], 0)
+
+    # int8 base state: the fused layer against the reference
+    lib8 = emu.build("my_submission/gdn_kernels.cu", flags=("-DSTATE_BITS=8",))
+    pack8, layer8 = bind(lib8, "gdn_pack", _P * 4 + _I), bind(lib8, "gdn_layer", _P * 13 + _I + _F + _I * 2)
+    B, A, dt = 2, *params()
+    w, nw = (torch.randn(6144, 4) * .5).to(BF), torch.rand(D) + .5
+    inp = prefill_inputs(B, 60)[:3] + (A, dt)
+    _, S0 = R.gdn_prefill(*inp)
+    s8 = (torch.empty(B, H, D, D, dtype=torch.int8), torch.empty(B, H, D), torch.zeros(B, H, M, D, dtype=BF),
+          torch.zeros(B, H, M, D), torch.empty(B, H, M))
+    pack8(S0, s8[0], s8[1], s8[4], B)
+    cb = torch.randn(B, 6144, 4).to(BF)
+    cr, Sr, ys, yr = cb.clone(), S0.clone(), [], []
+    for step in range(60):
+        p = torch.randn(B, 8224).to(BF)
+        y = torch.empty(B, 2048, dtype=BF)
+        layer8(p, cb, w, A, dt, *s8, torch.tensor([60 + step]), nw, y, B, 1e-6, 2, 0)
+        q1 = R.conv1d_decode(p[:, :6144].contiguous(), cr, w)
+        oo = R.gdn_decode(q1, p[:, 8192:8208].contiguous(), p[:, 8208:].contiguous(), A, dt, Sr)
+        ys.append(y), yr.append(R.gated_rmsnorm(oo.reshape(-1, D), p[:, 6144:8192].reshape(-1, D), nw, 1e-6).view(B, 2048))
+    check("decode layer, int8 state: vs reference", torch.stack(ys).float(), torch.stack(yr).float(), 2e-2)
