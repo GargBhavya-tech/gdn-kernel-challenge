@@ -1,0 +1,8 @@
+24 x 256 tokens, 1434 s
+bf16, bf16 logits                top1 0.9925 (46 of 6144 wrong)  KL 7.61e-04 max 6.84e-03
+bf16, fp16 logits                top1 0.9979 (13 of 6144 wrong)  KL 5.68e-04 max 7.10e-03
+fp16, fp16 logits                top1 0.9977 (14 of 6144 wrong)  KL 5.87e-04 max 7.42e-03
+int8 bf16, bf16 logits           top1 0.9889 (68 of 6144 wrong)  KL 1.55e-03 max 2.74e-02
+int8 bf16, fp16 logits           top1 0.9941 (36 of 6144 wrong)  KL 1.28e-03 max 2.50e-02
+int8 bf16, fp32 logits           top1 0.9932 (42 of 6144 wrong)  KL 1.27e-03 max 2.19e-02
+int8 fp16, fp16 logits           top1 0.9935 (40 of 6144 wrong)  KL 1.28e-03 max 3.11e-02
