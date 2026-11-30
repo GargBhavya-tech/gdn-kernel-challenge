@@ -1,0 +1,4 @@
+__pycache__/
+.build/
+score.json
+*.tar.xz
