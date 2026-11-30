@@ -582,6 +582,135 @@ __global__ void gdn_decode_lazy_kernel(const u16* __restrict__ qkv, const u16* _
     if (t < LAZY) om[idx * LAZY + t] = 0.f;
 }
 
+// A whole Gated DeltaNet layer step between its two matmuls: conv1d_decode, gdn_decode_lazy and gated_rmsnorm in one launch.
+// All three are local to a head, so a block (one per sequence and head, one thread per value column) needs nothing from
+// the others. p: fused projection rows [qkv 6144 | z 2048 | a 16 | b 16]; y: [B, 2048], the input of the output matmul.
+// The conv outputs and o are rounded to bf16 as if they had been stored.
+template <int F>
+__device__ __forceinline__ float conv_step(const u16* p, u64* state, const u64* w, u16* bits) {
+    const u16 x = F ? to_bf16(half_bits(*p)) : *p;
+    const u64 s = (*state >> 16) | ((u64)x << 48);
+    *state = s;
+    float f[4], c[4];
+    unpack4(s, f);
+    unpack4(*w, c);
+    *bits = to_bf16(silu(c[0] * f[0] + c[1] * f[1] + c[2] * f[2] + c[3] * f[3]));
+    return bf_lo(*bits);
+}
+
+template <int F>
+__global__ void gdn_layer_kernel(const u16* __restrict__ p, u64* __restrict__ conv, const u64* __restrict__ conv_w,
+                                 const float* __restrict__ A_log, const float* __restrict__ dt, u16* __restrict__ Sq,
+                                 float* __restrict__ cs, u16* __restrict__ pk, float* __restrict__ pd, float* __restrict__ om,
+                                 const long long* __restrict__ pos, const float* __restrict__ norm_w, u16* __restrict__ y,
+                                 int phase, float eps) {
+    __shared__ float sq[D], sk[D];
+    __shared__ float part[4][3 + 2 * LAZY];
+    __shared__ float km[LAZY][D];
+    __shared__ float pn[4];
+    const int t = threadIdx.x, lane = t & 31, warp = t >> 5;
+    const size_t idx = blockIdx.x;
+    const int h = (int)(idx % H);
+    const size_t bi = idx / H;
+    const u16* row = p + bi * 8224;
+    const int col = h * D + t;
+    u64* cst = conv + bi * 6144 + col;
+    u16* sp = Sq + idx * D * D + t;
+    u16* kp = pk + idx * LAZY * D + t;
+    float* dp = pd + idx * LAZY * D + t;
+    const int slot = (int)((*pos + phase) % LAZY);
+
+    float s[D], kj[LAZY], dj[LAZY], w[LAZY], acc[3 + 2 * LAZY];
+#pragma unroll
+    for (int i = 0; i < D; ++i) s[i] = half_bits(sp[i * D]);
+    const float c = cs[idx * D + t];
+    u16 k_raw, unused;
+    const float q = conv_step<F>(row + col, cst, conv_w + col, &unused);
+    const float k = conv_step<F>(row + 2048 + col, cst + 2048, conv_w + 2048 + col, &k_raw);
+    const float v = conv_step<F>(row + 4096 + col, cst + 4096, conv_w + 4096 + col, &unused);
+#pragma unroll
+    for (int j = 0; j < LAZY; ++j) {
+        kj[j] = bf_lo(kp[j * D]);
+        dj[j] = dp[j * D];
+        w[j] = om[idx * LAZY + j];
+    }
+    sq[t] = q;
+    sk[t] = k;
+    acc[0] = q * q;
+    acc[1] = k * k;
+    acc[2] = q * k;
+#pragma unroll
+    for (int j = 0; j < LAZY; ++j) {
+        acc[3 + j] = kj[j] * q;
+        acc[3 + LAZY + j] = kj[j] * k;
+    }
+#pragma unroll
+    for (int m = 0; m < 3 + 2 * LAZY; ++m) {
+        const float x = warp_sum(acc[m]);
+        if (lane == 0) part[warp][m] = x;
+    }
+    __syncthreads();
+
+#pragma unroll
+    for (int m = 0; m < 3 + 2 * LAZY; ++m) acc[m] = part[0][m] + part[1][m] + part[2][m] + part[3][m];
+    const float rq = rsqrtf(acc[0] + L2_EPS) * Q_SCALE;
+    const float rk = rsqrtf(acc[1] + L2_EPS);
+    const float kq = acc[2] * rq * rk;
+    const float d = expf(-expf(A_log[h]) * softplus(load1<F>(row[8192 + h]) + dt[h]));
+    const float beta = sigmoid(load1<F>(row[8208 + h]));
+    float ks = 0.f, qs = 0.f;
+#pragma unroll
+    for (int i = 0; i < D; ++i) {
+        ks += s[i] * sk[i];
+        qs += s[i] * sq[i];
+    }
+    ks *= c;
+    qs *= c;
+#pragma unroll
+    for (int j = 0; j < LAZY; ++j) {
+        qs += w[j] * acc[3 + j] * dj[j];
+        ks += w[j] * acc[3 + LAZY + j] * dj[j];
+    }
+    const float delta = (v - d * rk * ks) * beta;
+    const float o = bf_lo(to_bf16(d * rq * qs + delta * kq));
+    const float ss = warp_sum(o * o);
+    if (lane == 0) pn[warp] = ss;
+    const bool fold = slot == LAZY - 1;
+    if (fold) {                                  // fold all pending updates and this one into the base, see gdn_decode_lazy
+        kj[LAZY - 1] = k;
+        dj[LAZY - 1] = delta;
+#pragma unroll
+        for (int j = 0; j < LAZY; ++j) km[j][t] = kj[j] * (j == LAZY - 1 ? rk : w[j] * d);
+    }
+    __syncthreads();
+
+    const float inv = rsqrtf((pn[0] + pn[1] + pn[2] + pn[3]) * (1.f / D) + eps);
+    const float out = norm_w[t] * (o * inv) * silu(load1<F>(row[6144 + col]));
+    y[bi * 2048 + col] = F ? __half_as_ushort(__float2half(bf_lo(to_bf16(out)))) : to_bf16(out);
+    if (!fold) {
+        cs[idx * D + t] = c * d;
+        kp[slot * D] = k_raw;
+        dp[slot * D] = delta;
+        if (t < LAZY) om[idx * LAZY + t] = t == slot ? rk : w[t] * d;
+        return;
+    }
+    const float cd = c * d;
+    float mx = 0.f;
+#pragma unroll
+    for (int i = 0; i < D; ++i) {
+        float x = cd * s[i];
+#pragma unroll
+        for (int j = 0; j < LAZY; ++j) x += km[j][i] * dj[j];
+        s[i] = x;
+        mx = fmaxf(mx, fabsf(x));
+    }
+    const float sc = mx > 1e-30f ? 1.f / mx : 0.f;
+#pragma unroll
+    for (int i = 0; i < D; ++i) sp[i * D] = __half_as_ushort(__float2half(s[i] * sc));
+    cs[idx * D + t] = mx;
+    if (t < LAZY) om[idx * LAZY + t] = 0.f;
+}
+
 // Full attention, before the scores. A fused projection row is [8 x (q 256 | gate 256) | 2 x k 256 | 2 x v 256]. One warp
 // per (token, vector): q and k are RMS-normalized, their first 64 entries rotated; v is only copied. Keys and values go
 // straight to their place in the cache (cap tokens per sequence and head). pos0 == nullptr: positions start at 0.
@@ -753,6 +882,15 @@ extern "C" int gdn_prefill_launch(const void* qkv, const void* a, const void* b,
 
 extern "C" int add_norm_launch(void* h, const void* x, const void* w, void* n, int rows, float eps, int fmt, void* stream) {
     LAUNCH(add_norm_kernel, rows, 256, (u64*)h, (const u64*)x, (const u64*)w, (u64*)n, eps);
+    return (int)cudaGetLastError();
+}
+
+extern "C" int gdn_layer_launch(const void* p, void* conv, const void* conv_w, const void* A_log, const void* dt, void* Sq,
+                                void* cs, void* pk, void* pd, void* om, const void* pos, const void* norm_w, void* y, int B,
+                                float eps, int phase, int fmt, void* stream) {
+    LAUNCH(gdn_layer_kernel, B * H, D, (const u16*)p, (u64*)conv, (const u64*)conv_w, (const float*)A_log, (const float*)dt,
+           (u16*)Sq, (float*)cs, (u16*)pk, (float*)pd, (float*)om, (const long long*)pos, (const float*)norm_w, (u16*)y, phase,
+           eps);
     return (int)cudaGetLastError();
 }
 

@@ -126,25 +126,23 @@ class Backbone:
         B, dev, f = n.shape[0], n.device, self.fmt
         p = self._linear(n, L["proj"])
         pp, A, dt = p.data_ptr(), L["A_log"].data_ptr(), L["dt_bias"].data_ptr()
-        rows = n.numel() // 1024
+        y = torch.empty(*n.shape[:-1], 2048, dtype=self.mm, device=dev)
+        if T is None:
+            G.gdn_layer(pp, st.conv[i].data_ptr(), L["conv_w"].data_ptr(), A, dt, st.sq[i].data_ptr(), st.cs[i].data_ptr(),
+                        st.pk[i].data_ptr(), st.pd[i].data_ptr(), st.om[i].data_ptr(), st.pos.data_ptr(),
+                        L["norm_w"].data_ptr(), y.data_ptr(), B, self.d.eps, self.gdn_layers.index(i) % LAZY, f)
+            return self._linear(y, L["out"])
+        rows = B * T
         qkv = torch.empty(rows, 6144, dtype=BF16, device=dev)
         o = torch.empty(rows, 2048, dtype=BF16, device=dev)
-        if T is None:
-            G.conv1d_decode(pp, st.conv[i].data_ptr(), L["conv_w"].data_ptr(), qkv.data_ptr(), B, STRIDE4, f)
-            G.gdn_decode_lazy(qkv.data_ptr(), pp + A_OFF, pp + B_OFF, A, dt, st.sq[i].data_ptr(), st.cs[i].data_ptr(),
-                              st.pk[i].data_ptr(), st.pd[i].data_ptr(), st.om[i].data_ptr(), st.pos.data_ptr(),
-                              o.data_ptr(), B, self.gdn_layers.index(i) % LAZY, GDN_OUT, f)
-        else:
-            G.conv1d_prefill(pp, L["conv_w"].data_ptr(), qkv.data_ptr(), st.conv[i][b0:].data_ptr(), B, T, STRIDE4, f)
-            coef = torch.empty(B * 16 * ((T + 3) // 4) * 36, dtype=torch.float32, device=dev)
-            S = torch.empty(B, 16, 128, 128, dtype=torch.float32, device=dev)
-            G.gdn_prefill(qkv.data_ptr(), pp + A_OFF, pp + B_OFF, A, dt, coef.data_ptr(), o.data_ptr(), S.data_ptr(), B, T,
-                          GDN_OUT, f)
-            if st.key[1]:                        # decode steps will follow
-                G.gdn_pack(S.data_ptr(), st.sq[i][b0:].data_ptr(), st.cs[i][b0:].data_ptr(), st.om[i][b0:].data_ptr(), B)
-            del coef, S
-        del qkv
-        y = torch.empty(*n.shape[:-1], 2048, dtype=self.mm, device=dev)
+        G.conv1d_prefill(pp, L["conv_w"].data_ptr(), qkv.data_ptr(), st.conv[i][b0:].data_ptr(), B, T, STRIDE4, f)
+        coef = torch.empty(B * 16 * ((T + 3) // 4) * 36, dtype=torch.float32, device=dev)
+        S = torch.empty(B, 16, 128, 128, dtype=torch.float32, device=dev)
+        G.gdn_prefill(qkv.data_ptr(), pp + A_OFF, pp + B_OFF, A, dt, coef.data_ptr(), o.data_ptr(), S.data_ptr(), B, T,
+                      GDN_OUT, f)
+        if st.key[1]:                            # decode steps will follow
+            G.gdn_pack(S.data_ptr(), st.sq[i][b0:].data_ptr(), st.cs[i][b0:].data_ptr(), st.om[i][b0:].data_ptr(), B)
+        del coef, S, qkv
         G.gated_rmsnorm(o.data_ptr(), pp + Z_OFF, L["norm_w"].data_ptr(), y.data_ptr(), rows * 16, self.d.eps, STRIDE4, f)
         del p, o
         return self._linear(y, L["out"])
