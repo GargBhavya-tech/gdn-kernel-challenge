@@ -1,0 +1,7 @@
+8 x 192 tokens, 199 s
+read rank q 128, k 128           top1 0.9948 (4 of 768 wrong)  KL 5.54e-04 max 3.85e-03
+read rank q 96, k 128            top1 0.9609 (30 of 768 wrong)  KL 8.21e-03 max 7.48e-01
+read rank q 64, k 128            top1 0.9219 (60 of 768 wrong)  KL 2.35e-02 max 6.32e-01
+read rank q 32, k 128            top1 0.8867 (87 of 768 wrong)  KL 6.39e-02 max 2.65e+00
+read rank q 64, k 64             top1 0.9206 (61 of 768 wrong)  KL 2.33e-02 max 6.60e-01
+read rank q 96, k 96             top1 0.9661 (26 of 768 wrong)  KL 8.13e-03 max 7.94e-01

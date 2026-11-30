@@ -1,0 +1,8 @@
+8 x 256 tokens, 361 s
+reference recurrence             top1 1.0000 (0 of 2048 wrong)  KL 5.80e-04 max 7.31e-03
+state fp32, fold every 9         top1 0.9961 (8 of 2048 wrong)  KL 5.68e-04 max 3.62e-03
+state fp16, fold every 9         top1 0.9990 (2 of 2048 wrong)  KL 5.81e-04 max 5.50e-03
+state int8, fold every 9         top1 0.9907 (19 of 2048 wrong)  KL 2.62e-03 max 4.89e-02
+state int8, fold every 1         top1 0.9712 (59 of 2048 wrong)  KL 9.30e-03 max 1.17e-01
+state int6, fold every 9         top1 0.9531 (96 of 2048 wrong)  KL 1.50e-02 max 3.53e-01
+state int4, fold every 9         top1 0.8691 (268 of 2048 wrong)  KL 9.01e-02 max 1.60e+00

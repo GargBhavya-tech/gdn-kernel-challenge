@@ -1,0 +1,121 @@
+# What was done, what came out, and what is left
+
+Written 1 December 2026, after the Colab GPU limit was reached. Two kinds of evidence appear below and are kept apart:
+**measured on a GPU** (Colab T4) and **checked on this PC's CPU only** (accuracy or correctness, never speed).
+
+## 1. Summary
+
+- **Submission-ready version: branch `main`**, folder `my_submission/`. **8.00x end to end on a T4** (two runs), all five kernels
+  correct, all six PDFs match the code. It is checked out now.
+- **New work: branch `gpu-pending`.** A fused decode layer, a tensor-core prefill and an int8 state. All pass tests on a CPU
+  emulator. **None has run on a GPU**, so none is in the submission.
+- **The bf16 accuracy problem has a likely fix.** On CPU, int8 in bf16 mode went from 98.89% to 99.41% top-1 (limit 98%).
+- **Still the biggest risk:** native bf16 hardware has never been tested.
+
+## 2. Results measured on a GPU (Colab T4)
+
+| Version | End to end | Prefill 1x4096 | Prefill 8x512 | Decode b1 | Decode b32 |
+|---|---|---|---|---|---|
+| Start of the Colab session | 6.4x | 7.5x | 7.7x | 5.2x | 5.5x |
+| + fused attention kernels | 6.9x | 8.1x | 8.3x | 5.8x | 5.9x |
+| + deferred-write fp16 state | 7.4x | 8.1x | 8.3x | 5.9x | 7.7x |
+| **+ int8 weights at batch 1-2 (`main`)** | **8.00x** | 8.07x | 8.34x | 7.88x | 7.73x |
+
+Kernels: conv1d_prefill 25.05x, conv1d_decode 6.40x, gdn_prefill 8.31x, gdn_decode 5.32x, gated_rmsnorm 8.00x.
+
+Accuracy of `main` on the T4: 99.77% on the development set; 99.14% at batch 1 (int8); 99.71% on 64 x 4096 + 256 real text
+(measured just before int8, which that batch size does not use). Peak memory there: 9.9 GiB including the base model.
+These ratios are inflated by the T4 emulating the baseline's bf16.
+
+## 3. Every idea, and its verdict
+
+Ideas from the screenshot:
+
+| Idea | Status | Verdict |
+|---|---|---|
+| CUDA-graph decode, preallocated caches | In `main` | Keep |
+| Merged projections (qkv/z/a/b, gate/up) | In `main` | Keep |
+| Fused conv + SiLU, norm + gating | In `main` | Keep |
+| gdn_decode: state in registers, one read, one write | In `main` | Keep |
+| gdn_prefill in two passes | In `main`: coefficients in parallel, then the states chunk by chunk | Keep; the exact three-phase form suggested was not built |
+| **Fused GDN decode layer** | Built on `gpu-pending`, emulator-verified | Measure on a GPU; small gain expected |
+| Low-precision state | fp16 in `main`; int8 built and tested | **fp16 yes, int8 no** (section 4) |
+| int8 weights, per-channel scales | Tested: 98.3% top-1 | **Rejected**; one scale per 64 weights (in `main`) instead |
+| Persistent megakernel | Not built | Skip: the graph already removes launch cost on the host |
+| Per-batch dispatch | Partly: int8 only at batch 1-2 | No autotuner built |
+
+Other ideas:
+
+| Idea | Status | Verdict |
+|---|---|---|
+| **Tensor-core prefill, 16-token chunks** | Built on `gpu-pending`, emulator-verified | **Most promising**; needs an L4/A100/H100 |
+| Logits in fp16 everywhere | In `main` | Keep: the fix for bf16 mode |
+| int8 recurrent state | Built as an option | Off |
+| Low-rank / sketched state reads (simple SketchSSM/SPARE form) | Tested on CPU | **Rejected** |
+| Parallel-in-time prefill | Numerics only | Not built; FlashQLA already does a form of it |
+| int4 LM head | Tested on the T4: 90% | **Rejected** |
+| Blockwise attention, memory preallocation | Tested on the T4 | No gain |
+| Custom attention kernel | Not built | Estimated up to 25 ms of 320, high effort |
+
+## 4. CPU experiments (`tools/cpu_accuracy.py`, raw output in `notes/results/`)
+
+The harness runs the real model on CPU and reproduces the T4's KL values closely. Text: two papers saved on this PC.
+
+| Weights and logits (6,144 positions) | Top-1 | KL |
+|---|---|---|
+| bf16 mode, bf16 logits (before the fix) | 99.25% | 7.6e-4 |
+| **bf16 mode, fp16 logits (now)** | **99.79%** | 5.7e-4 |
+| int8, bf16 mode, bf16 logits (before) | 98.89% | 1.6e-3 |
+| **int8, bf16 mode, fp16 logits (now)** | **99.41%** | 1.3e-3 |
+| int8, fp16 mode (T4) | 99.35% | 1.3e-3 |
+
+| Decode state (2,048 positions, fp16 logits) | Top-1 | KL |
+|---|---|---|
+| fp32, fold every 9 | 99.61% | 5.7e-4 |
+| **fp16, fold every 9 (`main`)** | **99.90%** | 5.8e-4 |
+| int8, fold every 9 | 99.07% | 2.6e-3 |
+| int8, fold every step | 97.12% (fails) | 9.3e-3 |
+| int6 / int4, fold every 9 | 95.31% / 86.91% (fail) | 1.5e-2 / 9.0e-2 |
+
+Finding worth presenting: folding every 9 steps instead of every step cuts the int8 state's errors about threefold.
+
+| State read through a fixed basis (768 positions) | Top-1 | KL |
+|---|---|---|
+| full (128) | 99.48% | 5.5e-4 |
+| rank 96 for q | 96.09% (fails) | 8.2e-3 |
+| rank 64 for q | 92.19% (fails) | 2.4e-2 |
+| rank 32 for q | 88.67% (fails) | 6.4e-2 |
+
+This was a plain PCA basis from little text. The published methods are more careful, so this rejects the simple version only.
+Samples of 768-2,048 positions separate large effects, not differences of a few tenths of a percent.
+
+## 5. New kernels on `gpu-pending` (emulator-verified only)
+
+`experiments/emu.h` and `emu.py` compile the real `.cu` files with g++ and run GPU threads as fibers. The kernels already
+proven on the GPU give the right answers on it. It checks correctness, **not** speed and not whether nvcc accepts the code.
+
+| Kernel | What it does | Emulator result |
+|---|---|---|
+| `gdn_layer` | conv step + recurrence + gated norm in one launch (everything is local to a head) | same as the three separate kernels (5e-7, last-bit); conv and base state bit-identical |
+| `gdn_prefill_tc` | prefill on bf16 tensor cores, S^T kept as 16 accumulators that are directly the next matmul's operand | error 2.8e-3 to 4.1e-3 against a 1.5e-2 limit (T = 1 to 300, two batch sizes, one hard case) |
+| int8 state | `STATE_BITS=8` | error 6.6e-3 against fp16's 8.5e-4 |
+
+Risks: nvcc may reject something; the assembly instruction was emulated, not executed; the tensor-core version reads more
+memory than it should and has no prefetching yet. It is wired into nothing until it is measured.
+
+## 6. How good is this? (from published work)
+
+- **Strong:** decode. Deferred writes plus fp16 gave 1.30x at batch 32 end to end.
+- **Weak:** `gdn_prefill` on modern GPUs. FlashQLA reports 0.127 ms for this exact shape on an H200; a rough scaling puts ours
+  1.4-2.4x behind there. The tensor-core kernel is the answer to that.
+- **Not new, so credit it:** deferred writes and folding (DeltaLog arXiv:2608.15533, ReplaySSM arXiv:2610.13778), 16-bit logs,
+  fp16 states, context-parallel prefill (FlashQLA).
+- **Ours, as far as I found:** per-column state scaling, layers folding in different phases, one CUDA graph for it all, and the
+  XOR-slot shuffle. This was a search, not a full survey: say "our design", not "first".
+
+## 8. Not done
+
+- No GPU run of anything new: Colab refused (usage limits) on every attempt, and Kaggle's code never arrived.
+- Kernel timings inside the five kernel PDFs are from the earlier T4 runs.
+- No presentation slides, megakernel, autotuner or custom attention kernel.
+- Native bf16 is untested; the CPU result above is strong evidence, not proof.
