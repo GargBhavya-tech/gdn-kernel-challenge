@@ -1,0 +1,516 @@
+// CUDA kernels for the five Gated DeltaNet slots of Qwen3.5-0.8B.
+// Fixed sizes: H = 16 heads, D = 128, C = 3*H*D = 6144 channels, K = 4. bf16 in/out, fp32 arithmetic throughout.
+//
+// Kernels marked template <int F> are shared with the backbone, where projections are fused and may be computed in fp16
+// on GPUs without native bf16 (F = 1; F = 0 is bf16). fp16 values are rounded to bf16 on load, so the arithmetic that
+// follows is the same; the stride arguments let them read q/k/v, z, a and b out of one fused projection row.
+#include <cuda_bf16.h>
+#include <cuda_fp16.h>
+#include <cuda_runtime.h>
+
+typedef unsigned long long u64;      // four packed bf16 values
+typedef unsigned int u32;
+typedef unsigned short u16;
+
+constexpr int H = 16, D = 128;
+constexpr int ROW4 = 1536;           // C / 4: packed groups of four channels in one token's qkv row
+constexpr int HEAD4 = 32;            // D / 4
+constexpr int K_OFF4 = 512, V_OFF = 4096;
+constexpr float L2_EPS = 1e-6f;
+constexpr float Q_SCALE = 0.08838834764831845f;   // 128^-0.5
+
+// ------------------------------------------------------------------------------------------------ helpers
+__device__ __forceinline__ float bf_lo(u32 x) { return __uint_as_float(x << 16); }
+__device__ __forceinline__ float bf_hi(u32 x) { return __uint_as_float(x & 0xffff0000u); }
+
+__device__ __forceinline__ void unpack4(u64 p, float* f) {
+    const u32 lo = (u32)p, hi = (u32)(p >> 32);
+    f[0] = bf_lo(lo); f[1] = bf_hi(lo); f[2] = bf_lo(hi); f[3] = bf_hi(hi);
+}
+
+__device__ __forceinline__ u16 to_bf16(float f) { return __bfloat16_as_ushort(__float2bfloat16(f)); }
+
+__device__ __forceinline__ u64 pack4(const float* f) {
+    const u32 lo = (u32)to_bf16(f[0]) | ((u32)to_bf16(f[1]) << 16);
+    const u32 hi = (u32)to_bf16(f[2]) | ((u32)to_bf16(f[3]) << 16);
+    return (u64)lo | ((u64)hi << 32);
+}
+
+// F = 1: four fp16 -> four bf16, and (pack_mm) four floats -> bf16 rounding -> fp16
+__device__ __forceinline__ float half_bits(u32 x) { return __half2float(__ushort_as_half((u16)x)); }
+
+template <int F> __device__ __forceinline__ u64 as_bf16(u64 p) {
+    if (F == 0) return p;
+    const u32 lo = (u32)p, hi = (u32)(p >> 32);
+    const float f[4] = {half_bits(lo & 0xffffu), half_bits(lo >> 16), half_bits(hi & 0xffffu), half_bits(hi >> 16)};
+    return pack4(f);
+}
+
+template <int F> __device__ __forceinline__ float load1(u16 x) { return F ? bf_lo(to_bf16(half_bits(x))) : bf_lo(x); }
+
+template <int F> __device__ __forceinline__ u64 pack_mm(const float* f) {
+    const u64 b = pack4(f);
+    if (F == 0) return b;
+    float g[4];
+    unpack4(b, g);
+    u32 h[4];
+#pragma unroll
+    for (int i = 0; i < 4; ++i) h[i] = __half_as_ushort(__float2half(g[i]));
+    return (u64)(h[0] | (h[1] << 16)) | ((u64)(h[2] | (h[3] << 16)) << 32);
+}
+
+__device__ __forceinline__ float silu(float x) { return __fdividef(x, 1.f + __expf(-x)); }
+__device__ __forceinline__ float softplus(float x) { return x > 20.f ? x : log1pf(expf(x)); }
+__device__ __forceinline__ float sigmoid(float x) { return 1.f / (1.f + expf(-x)); }
+
+__device__ __forceinline__ float warp_sum(float x) {
+    for (int off = 16; off > 0; off >>= 1) x += __shfl_xor_sync(0xffffffffu, x, off);
+    return x;
+}
+
+// ------------------------------------------------------------------------------------------------ conv1d_decode
+// One thread per four channels. A channel's state is 4 bf16 = 64 bits, so shift-and-append is a 64-bit funnel shift.
+template <int F>
+__global__ void conv1d_decode_kernel(const u64* __restrict__ x, uint4* __restrict__ state, const uint4* __restrict__ w,
+                                     u64* __restrict__ y, int n, int xs4) {
+    const int id = blockIdx.x * blockDim.x + threadIdx.x;
+    if (id >= n) return;
+    const int cg = id % ROW4;
+    const u64 xp = as_bf16<F>(x[(size_t)(id / ROW4) * xs4 + cg]);
+    const u32 xlo = (u32)xp, xhi = (u32)(xp >> 32);
+    const u32 xs[4] = {xlo & 0xffffu, xlo >> 16, xhi & 0xffffu, xhi >> 16};
+    const uint4 s[2] = {state[2 * id], state[2 * id + 1]};
+    const uint4 ww[2] = {w[2 * cg], w[2 * cg + 1]};
+    uint4 ns[2];
+    float out[4];
+#pragma unroll
+    for (int p = 0; p < 2; ++p) {
+        const u32 a0 = (s[p].x >> 16) | (s[p].y << 16), a1 = (s[p].y >> 16) | (xs[2 * p] << 16);
+        const u32 b0 = (s[p].z >> 16) | (s[p].w << 16), b1 = (s[p].w >> 16) | (xs[2 * p + 1] << 16);
+        ns[p] = make_uint4(a0, a1, b0, b1);
+        out[2 * p] = silu(bf_lo(ww[p].x) * bf_lo(a0) + bf_hi(ww[p].x) * bf_hi(a0) +
+                          bf_lo(ww[p].y) * bf_lo(a1) + bf_hi(ww[p].y) * bf_hi(a1));
+        out[2 * p + 1] = silu(bf_lo(ww[p].z) * bf_lo(b0) + bf_hi(ww[p].z) * bf_hi(b0) +
+                              bf_lo(ww[p].w) * bf_lo(b1) + bf_hi(ww[p].w) * bf_hi(b1));
+    }
+    state[2 * id] = ns[0];
+    state[2 * id + 1] = ns[1];
+    y[id] = pack4(out);
+}
+
+// ------------------------------------------------------------------------------------------------ conv1d_prefill
+// A block owns 512 channels x CONV_TT tokens; each thread slides a 3-token window down the time axis for four
+// channels, so every input is read once (plus 3 warm-up rows per tile). The last tile also emits conv_state.
+constexpr int CONV_TT = 64, CONV_U = 8;
+
+template <int F>
+__global__ void conv1d_prefill_kernel(const u64* __restrict__ x, const uint4* __restrict__ w, u64* __restrict__ y,
+                                      uint4* __restrict__ state, int T, int xs4) {
+    const int cg = blockIdx.x * 128 + threadIdx.x;
+    const int b = blockIdx.z, ts = blockIdx.y * CONV_TT;
+    const int te = min(ts + CONV_TT, T);
+    const u64* xp = x + (size_t)b * T * xs4 + cg;
+    u64* yp = y + (size_t)b * T * ROW4 + cg;
+    const uint4 w0 = w[2 * cg], w1 = w[2 * cg + 1];
+    const float wf[4][4] = {{bf_lo(w0.x), bf_hi(w0.x), bf_lo(w0.y), bf_hi(w0.y)},
+                            {bf_lo(w0.z), bf_hi(w0.z), bf_lo(w0.w), bf_hi(w0.w)},
+                            {bf_lo(w1.x), bf_hi(w1.x), bf_lo(w1.y), bf_hi(w1.y)},
+                            {bf_lo(w1.z), bf_hi(w1.z), bf_lo(w1.w), bf_hi(w1.w)}};
+    u64 p[CONV_U + 3];                           // p[i..i+3] are the four inputs of output i
+    p[0] = p[1] = p[2] = 0;
+    if (ts > 0) {
+        
+#pragma unroll
+        for (int i = 0; i < 3; ++i) p[i] = as_bf16<F>(xp[(size_t)(ts - 3 + i) * xs4]);
+    }
+    u64 l0 = 0, l1 = 0, l2 = 0, l3 = 0;
+    for (int t = ts; t < te; t += CONV_U) {
+#pragma unroll
+        for (int i = 0; i < CONV_U; ++i) p[3 + i] = t + i < te ? as_bf16<F>(xp[(size_t)(t + i) * xs4]) : 0ull;
+        float f[CONV_U + 3][4];
+#pragma unroll
+        for (int i = 0; i < CONV_U + 3; ++i) unpack4(p[i], f[i]);
+#pragma unroll
+        for (int i = 0; i < CONV_U; ++i) {
+            if (t + i < te) {
+                float o[4];
+#pragma unroll
+                for (int m = 0; m < 4; ++m)
+                    o[m] = silu(wf[m][0] * f[i][m] + wf[m][1] * f[i + 1][m] + wf[m][2] * f[i + 2][m] + wf[m][3] * f[i + 3][m]);
+                yp[(size_t)(t + i) * ROW4] = pack4(o);
+            }
+            if (t + i == T - 1) { l0 = p[i]; l1 = p[i + 1]; l2 = p[i + 2]; l3 = p[i + 3]; }
+        }
+        p[0] = p[CONV_U]; p[1] = p[CONV_U + 1]; p[2] = p[CONV_U + 2];
+    }
+    if (te == T) {                               // transpose the last four inputs: state[b, c, j] = x[b, T-4+j, c]
+        const u32 a[4] = {(u32)l0, (u32)l1, (u32)l2, (u32)l3};
+        const u32 c[4] = {(u32)(l0 >> 32), (u32)(l1 >> 32), (u32)(l2 >> 32), (u32)(l3 >> 32)};
+        uint4* sp = state + 2 * ((size_t)b * ROW4 + cg);
+        sp[0] = make_uint4((a[0] & 0xffffu) | (a[1] << 16), (a[2] & 0xffffu) | (a[3] << 16),
+                           (a[0] >> 16) | (a[1] & 0xffff0000u), (a[2] >> 16) | (a[3] & 0xffff0000u));
+        sp[1] = make_uint4((c[0] & 0xffffu) | (c[1] << 16), (c[2] & 0xffffu) | (c[3] << 16),
+                           (c[0] >> 16) | (c[1] & 0xffff0000u), (c[2] >> 16) | (c[3] & 0xffff0000u));
+    }
+}
+
+// ------------------------------------------------------------------------------------------------ gated_rmsnorm
+constexpr int NORM_R = 4;                        // rows per warp, all loads issued up front
+
+template <int F>
+__global__ void gated_rmsnorm_kernel(const u64* __restrict__ x, const u64* __restrict__ z, const float4* __restrict__ w,
+                                     u64* __restrict__ y, int n_rows, float eps, int zs4) {
+    const int lane = threadIdx.x & 31;
+    const int row0 = (blockIdx.x * (blockDim.x / 32) + threadIdx.x / 32) * NORM_R;
+    if (row0 >= n_rows) return;
+    const float4 wv = w[lane];
+    const float wf[4] = {wv.x, wv.y, wv.z, wv.w};
+    u64 xp[NORM_R], zp[NORM_R];
+#pragma unroll
+    for (int r = 0; r < NORM_R; ++r)
+        if (row0 + r < n_rows) {
+            xp[r] = x[(size_t)(row0 + r) * HEAD4 + lane];
+            zp[r] = as_bf16<F>(z[(size_t)((row0 + r) / H) * zs4 + ((row0 + r) % H) * HEAD4 + lane]);
+        }
+#pragma unroll
+    for (int r = 0; r < NORM_R; ++r)
+        if (row0 + r < n_rows) {
+            float xf[4], zf[4], o[4];
+            unpack4(xp[r], xf);
+            unpack4(zp[r], zf);
+            const float ss = warp_sum(xf[0] * xf[0] + xf[1] * xf[1] + xf[2] * xf[2] + xf[3] * xf[3]);
+            const float inv = rsqrtf(ss * (1.f / D) + eps);
+#pragma unroll
+            for (int m = 0; m < 4; ++m) o[m] = wf[m] * (xf[m] * inv) * silu(zf[m]);
+            y[(size_t)(row0 + r) * HEAD4 + lane] = pack_mm<F>(o);
+        }
+}
+
+// ------------------------------------------------------------------------------------------------ gdn_decode
+// One block per head, one thread per value column. The thread keeps its whole 128-entry state column in registers,
+// so the state is read once and written once: with o = d S^T q + delta (k.q), both products use the old state.
+template <int F>
+__global__ void gdn_decode_kernel(const u16* __restrict__ qkv, const u16* __restrict__ a, const u16* __restrict__ b,
+                                  const float* __restrict__ A_log, const float* __restrict__ dt, float* __restrict__ S,
+                                  u16* __restrict__ o, int as) {
+    __shared__ float sq[D], sk[D];
+    __shared__ float4 part[4];
+    const int t = threadIdx.x, lane = t & 31, warp = t >> 5;
+    const size_t idx = blockIdx.x;
+    const int h = (int)(idx % H);
+    const size_t bi = idx / H;
+    const u16* row = qkv + bi * 6144 + h * D + t;
+    float* sp = S + idx * D * D + t;
+
+    float s[D];
+#pragma unroll
+    for (int i = 0; i < D; ++i) s[i] = sp[i * D];
+    const float q = bf_lo(row[0]), k = bf_lo(row[2048]), v = bf_lo(row[4096]);
+    sq[t] = q;
+    sk[t] = k;
+    const float qq = warp_sum(q * q), kk = warp_sum(k * k), qk = warp_sum(q * k);
+    if (lane == 0) part[warp] = make_float4(qq, kk, qk, 0.f);
+    __syncthreads();
+
+    const float rq = rsqrtf(part[0].x + part[1].x + part[2].x + part[3].x + L2_EPS) * Q_SCALE;
+    const float rk = rsqrtf(part[0].y + part[1].y + part[2].y + part[3].y + L2_EPS);
+    const float kq = (part[0].z + part[1].z + part[2].z + part[3].z) * rq * rk;
+    const float d = expf(-expf(A_log[h]) * softplus(load1<F>(a[bi * as + h]) + dt[h]));
+    const float beta = sigmoid(load1<F>(b[bi * as + h]));
+
+    float ks = 0.f, qs = 0.f;
+#pragma unroll
+    for (int i = 0; i < D; ++i) {
+        ks += s[i] * sk[i];
+        qs += s[i] * sq[i];
+    }
+    const float delta = (v - d * rk * ks) * beta;
+    o[idx * D + t] = to_bf16(d * rq * qs + delta * kq);
+    const float kd = rk * delta;
+#pragma unroll
+    for (int i = 0; i < D; ++i) sp[i * D] = d * s[i] + sk[i] * kd;
+}
+
+// ------------------------------------------------------------------------------------------------ gdn_prefill
+// Chunks of four tokens. Within a chunk (S = state before it; D_t, D_ts = decay over tokens 0..t, s+1..t):
+//     delta_t = beta_t (v_t - D_t S^T k^_t) - sum_{s<t} beta_t D_ts (k^_t . k^_s) delta_s
+//     o_t     = D_t S^T q^_t + sum_{s<=t} D_ts (q^_t . k^_s) delta_s
+//     S      <- D_3 S + sum_s D_3s k^_s delta_s^T
+// Pass 1 computes every scalar coefficient of these formulas, in parallel over chunks and heads. Pass 2 walks the chunks.
+// Value columns are independent, so one warp owns 8 columns of one head for the whole sequence, with no synchronization.
+constexpr int NCOEF4 = 9;            // float4 per (batch, head, chunk)
+// coefficient layout (floats): 0 alpha_a[4] | 4 alpha_b[4] | 8 beta[4] | 12 L[6] | 18 Q[10] | 28 ev[4] | 32 Dc
+
+template <int F>
+__global__ void gdn_coef_kernel(const u64* __restrict__ qkv, const u16* __restrict__ a, const u16* __restrict__ b,
+                                const float* __restrict__ A_log, const float* __restrict__ dt, float4* __restrict__ coef,
+                                int T, int nc, int total, int as) {
+    const int lane = threadIdx.x & 31;
+    const int id = blockIdx.x * (blockDim.x / 32) + threadIdx.x / 32;     // [b][h][chunk]
+    if (id >= total) return;
+    const int ch = id % nc, bh = id / nc;
+    const int h = bh % H, bi = bh / H;
+    float q[4][4], k[4][4];
+#pragma unroll
+    for (int t = 0; t < 4; ++t) {
+        const int tok = ch * 4 + t;
+        u64 qp = 0, kp = 0;
+        if (tok < T) {
+            const u64* r = qkv + ((size_t)bi * T + tok) * ROW4 + h * HEAD4 + lane;
+            qp = r[0];
+            kp = r[K_OFF4];
+        }
+        unpack4(qp, q[t]);
+        unpack4(kp, k[t]);
+    }
+    float kk[4][4], qk[4][4], rk[4], rq[4], gc[4], beta[4];
+    float g_sum = 0.f;
+#pragma unroll
+    for (int t = 0; t < 4; ++t) {
+#pragma unroll
+        for (int s = 0; s <= t; ++s) {
+            kk[t][s] = warp_sum(k[t][0] * k[s][0] + k[t][1] * k[s][1] + k[t][2] * k[s][2] + k[t][3] * k[s][3]);
+            qk[t][s] = warp_sum(q[t][0] * k[s][0] + q[t][1] * k[s][1] + q[t][2] * k[s][2] + q[t][3] * k[s][3]);
+        }
+        const float qq = warp_sum(q[t][0] * q[t][0] + q[t][1] * q[t][1] + q[t][2] * q[t][2] + q[t][3] * q[t][3]);
+        rk[t] = rsqrtf(kk[t][t] + L2_EPS);
+        rq[t] = rsqrtf(qq + L2_EPS) * Q_SCALE;
+    }
+    if (lane != 0) return;
+#pragma unroll
+    for (int t = 0; t < 4; ++t) {
+        const int tok = ch * 4 + t;
+        beta[t] = 0.f;
+        if (tok < T) {                           // padding tokens: no decay, no update
+            const size_t j = ((size_t)bi * T + tok) * as + h;
+            g_sum += -expf(A_log[h]) * softplus(load1<F>(a[j]) + dt[h]);
+            beta[t] = sigmoid(load1<F>(b[j]));
+        }
+        gc[t] = g_sum;
+    }
+    float c[36];
+    int iL = 12, iQ = 18;
+#pragma unroll
+    for (int t = 0; t < 4; ++t) {
+        const float Dt = expf(gc[t]);
+        c[t] = Dt * rk[t];
+        c[4 + t] = Dt * rq[t];
+        c[8 + t] = beta[t];
+        c[28 + t] = expf(gc[3] - gc[t]) * rk[t];
+#pragma unroll
+        for (int s = 0; s <= t; ++s) {
+            const float Dts = expf(gc[t] - gc[s]);
+            if (s < t) c[iL++] = beta[t] * Dts * kk[t][s] * rk[t] * rk[s];
+            c[iQ++] = Dts * qk[t][s] * rq[t] * rk[s];
+        }
+    }
+    c[32] = expf(gc[3]);
+    c[33] = c[34] = c[35] = 0.f;
+    float4* out = coef + (size_t)id * NCOEF4;
+#pragma unroll
+    for (int i = 0; i < NCOEF4; ++i) out[i] = make_float4(c[4 * i], c[4 * i + 1], c[4 * i + 2], c[4 * i + 3]);
+}
+
+// Lane l holds key rows 4l..4l+3. Its column slot i holds column i ^ (l & 7) of the warp's 8 columns: with this
+// lane-dependent naming, the reduce-scatter (sums over key rows) and the all-gather (deltas) are plain XOR shuffles
+// between fixed registers, about one shuffle per sum instead of five.
+constexpr int W = 8;
+
+__global__ void gdn_prefill_kernel(const u64* __restrict__ qkv, const float4* __restrict__ coef, float* __restrict__ S_out,
+                                   u16* __restrict__ o, int T, int nc) {
+    const int lane = threadIdx.x & 31, lc = lane & (W - 1);
+    const int gid = blockIdx.x * (blockDim.x / 32) + threadIdx.x / 32;        // [b][h][tile]
+    const int tile = gid % (D / W), bh = gid / (D / W);
+    const int h = bh % H, bi = bh / H;
+    const int col0 = tile * W;
+    const u64* rows = qkv + (size_t)bi * T * ROW4 + h * HEAD4 + lane;
+    const u16* vcol = (const u16*)(qkv + (size_t)bi * T * ROW4) + V_OFF + h * D + col0 + lc;
+    u16* ocol = o + (size_t)bi * T * H * D + h * D + col0 + lc;
+    const float4* cp = coef + (size_t)bh * nc * NCOEF4;
+
+    float S[4][W];
+#pragma unroll
+    for (int r = 0; r < 4; ++r)
+#pragma unroll
+        for (int i = 0; i < W; ++i) S[r][i] = 0.f;
+
+    u64 nq[4], nk[4];                            // next chunk's raw q, k: loaded one chunk ahead to hide latency
+#pragma unroll
+    for (int t = 0; t < 4; ++t) {
+        nq[t] = t < T ? rows[(size_t)t * ROW4] : 0ull;
+        nk[t] = t < T ? rows[(size_t)t * ROW4 + K_OFF4] : 0ull;
+    }
+    for (int ch = 0; ch < nc; ++ch, cp += NCOEF4) {
+        float q[4][4], k[4][4], v[4];
+        const int tok0 = ch * 4;
+#pragma unroll
+        for (int t = 0; t < 4; ++t) {
+            unpack4(nq[t], q[t]);
+            unpack4(nk[t], k[t]);
+            const int nt = tok0 + 4 + t;
+            nq[t] = nt < T ? rows[(size_t)nt * ROW4] : 0ull;
+            nk[t] = nt < T ? rows[(size_t)nt * ROW4 + K_OFF4] : 0ull;
+            v[t] = tok0 + t < T ? bf_lo(vcol[(size_t)(tok0 + t) * 6144]) : 0.f;
+        }
+        const float4 aa = cp[0], ab = cp[1], be = cp[2], l0 = cp[3], l1 = cp[4], q1 = cp[5], q2 = cp[6], ev = cp[7];
+        const float Dc = cp[8].x;
+
+        float x[W][8];                           // per column slot: a_0..a_3, b_0..b_3 (partial sums over this lane)
+#pragma unroll
+        for (int i = 0; i < W; ++i)
+#pragma unroll
+            for (int t = 0; t < 4; ++t) {
+                x[i][t] = S[0][i] * k[t][0] + S[1][i] * k[t][1] + S[2][i] * k[t][2] + S[3][i] * k[t][3];
+                x[i][4 + t] = S[0][i] * q[t][0] + S[1][i] * q[t][1] + S[2][i] * q[t][2] + S[3][i] * q[t][3];
+            }
+#pragma unroll
+        for (int half = W / 2; half > 0; half >>= 1)                      // reduce-scatter onto the lane's own column
+#pragma unroll
+            for (int i = 0; i < half; ++i)
+#pragma unroll
+                for (int m = 0; m < 8; ++m) x[i][m] += __shfl_xor_sync(0xffffffffu, x[i + half][m], half);
+#pragma unroll
+        for (int off = W; off < 32; off <<= 1)
+#pragma unroll
+            for (int m = 0; m < 8; ++m) x[0][m] += __shfl_xor_sync(0xffffffffu, x[0][m], off);
+
+        const float* s = x[0];
+        const float d0 = be.x * (v[0] - aa.x * s[0]);
+        const float d1 = be.y * (v[1] - aa.y * s[1]) - l0.x * d0;
+        const float d2 = be.z * (v[2] - aa.z * s[2]) - l0.y * d0 - l0.z * d1;
+        const float d3 = be.w * (v[3] - aa.w * s[3]) - l0.w * d0 - l1.x * d1 - l1.y * d2;
+        const float o0 = ab.x * s[4] + l1.z * d0;
+        const float o1 = ab.y * s[5] + l1.w * d0 + q1.x * d1;
+        const float o2 = ab.z * s[6] + q1.y * d0 + q1.z * d1 + q1.w * d2;
+        const float o3 = ab.w * s[7] + q2.x * d0 + q2.y * d1 + q2.z * d2 + q2.w * d3;
+        if (lane < W) {
+            if (tok0 < T) ocol[(size_t)tok0 * H * D] = to_bf16(o0);
+            if (tok0 + 1 < T) ocol[(size_t)(tok0 + 1) * H * D] = to_bf16(o1);
+            if (tok0 + 2 < T) ocol[(size_t)(tok0 + 2) * H * D] = to_bf16(o2);
+            if (tok0 + 3 < T) ocol[(size_t)(tok0 + 3) * H * D] = to_bf16(o3);
+        }
+        float dl[W][4];
+        dl[0][0] = ev.x * d0; dl[0][1] = ev.y * d1; dl[0][2] = ev.z * d2; dl[0][3] = ev.w * d3;
+#pragma unroll
+        for (int half = 1; half < W; half <<= 1)                          // all-gather the deltas of all 8 columns
+#pragma unroll
+            for (int i = 0; i < half; ++i)
+#pragma unroll
+                for (int t = 0; t < 4; ++t) dl[i + half][t] = __shfl_xor_sync(0xffffffffu, dl[i][t], half);
+#pragma unroll
+        for (int r = 0; r < 4; ++r)
+#pragma unroll
+            for (int i = 0; i < W; ++i)
+                S[r][i] = Dc * S[r][i] + k[0][r] * dl[i][0] + k[1][r] * dl[i][1] + k[2][r] * dl[i][2] + k[3][r] * dl[i][3];
+    }
+    float* so = S_out + (size_t)bh * D * D + lane * 4 * D + col0;
+#pragma unroll
+    for (int r = 0; r < 4; ++r)
+#pragma unroll
+        for (int i = 0; i < W; ++i) so[r * D + (i ^ lc)] = S[r][i];
+}
+
+// ------------------------------------------------------------------------------------------------ backbone kernels
+// h += x (bf16 residual), then n = h / rms(h) * (1 + w): the residual add and the pre-norm of the next sublayer.
+// One block per token, four channels per thread. x == nullptr: norm only.
+template <int F>
+__global__ void add_norm_kernel(u64* __restrict__ h, const u64* __restrict__ x, const u64* __restrict__ w,
+                                u64* __restrict__ n, float eps) {
+    __shared__ float part[8];
+    const int t = threadIdx.x;
+    const size_t j = (size_t)blockIdx.x * 256 + t;
+    float hf[4], wf[4], o[4];
+    unpack4(h[j], hf);
+    unpack4(w[t], wf);
+    if (x) {
+        float xf[4];
+        unpack4(as_bf16<F>(x[j]), xf);
+#pragma unroll
+        for (int i = 0; i < 4; ++i) hf[i] += xf[i];
+        const u64 nh = pack4(hf);
+        h[j] = nh;
+        unpack4(nh, hf);
+    }
+    const float ss = warp_sum(hf[0] * hf[0] + hf[1] * hf[1] + hf[2] * hf[2] + hf[3] * hf[3]);
+    if ((t & 31) == 0) part[t >> 5] = ss;
+    __syncthreads();
+    float sum = 0.f;
+#pragma unroll
+    for (int i = 0; i < 8; ++i) sum += part[i];
+    const float inv = rsqrtf(sum * (1.f / 1024.f) + eps);
+#pragma unroll
+    for (int i = 0; i < 4; ++i) o[i] = hf[i] * inv * (1.f + wf[i]);
+    n[j] = pack_mm<F>(o);
+}
+
+// out = silu(gate) * up, from rows of [gate(3584) | up(3584)]
+template <int F>
+__global__ void swiglu_kernel(const u64* __restrict__ in, u64* __restrict__ out, size_t n4) {
+    const size_t id = (size_t)blockIdx.x * blockDim.x + threadIdx.x;
+    if (id >= n4) return;
+    const size_t row = id / 896, c = id % 896;
+    float g[4], u[4], o[4];
+    unpack4(as_bf16<F>(in[row * 1792 + c]), g);
+    unpack4(as_bf16<F>(in[row * 1792 + 896 + c]), u);
+#pragma unroll
+    for (int i = 0; i < 4; ++i) o[i] = bf_lo(to_bf16(silu(g[i]))) * u[i];
+    out[id] = pack_mm<F>(o);
+}
+
+// ------------------------------------------------------------------------------------------------ launchers
+#define LAUNCH(kernel, grid, block, ...)                                                   \
+    do {                                                                                   \
+        if (fmt) kernel<1><<<grid, block, 0, (cudaStream_t)stream>>>(__VA_ARGS__);         \
+        else kernel<0><<<grid, block, 0, (cudaStream_t)stream>>>(__VA_ARGS__);             \
+    } while (0)
+
+// xs4: u64 stride between tokens of x (1536 = plain [.., 6144]); zs4: same for z (512); as: element stride of a, b (16)
+extern "C" int conv1d_decode_launch(const void* x, void* state, const void* w, void* y, int B, int xs4, int fmt, void* stream) {
+    const int n = B * ROW4, block = 256;
+    LAUNCH(conv1d_decode_kernel, (n + block - 1) / block, block, (const u64*)x, (uint4*)state, (const uint4*)w, (u64*)y, n, xs4);
+    return (int)cudaGetLastError();
+}
+
+extern "C" int conv1d_prefill_launch(const void* x, const void* w, void* y, void* state, int B, int T, int xs4, int fmt,
+                                     void* stream) {
+    const dim3 grid(ROW4 / 128, (T + CONV_TT - 1) / CONV_TT, B);
+    LAUNCH(conv1d_prefill_kernel, grid, 128, (const u64*)x, (const uint4*)w, (u64*)y, (uint4*)state, T, xs4);
+    return (int)cudaGetLastError();
+}
+
+extern "C" int gated_rmsnorm_launch(const void* x, const void* z, const void* w, void* y, int n_rows, float eps, int zs4,
+                                    int fmt, void* stream) {
+    const int rows_per_block = 8 * NORM_R;
+    LAUNCH(gated_rmsnorm_kernel, (n_rows + rows_per_block - 1) / rows_per_block, 256, (const u64*)x, (const u64*)z,
+           (const float4*)w, (u64*)y, n_rows, eps, zs4);
+    return (int)cudaGetLastError();
+}
+
+extern "C" int gdn_decode_launch(const void* qkv, const void* a, const void* b, const void* A_log, const void* dt, void* S,
+                                 void* o, int B, int as, int fmt, void* stream) {
+    LAUNCH(gdn_decode_kernel, B * H, D, (const u16*)qkv, (const u16*)a, (const u16*)b, (const float*)A_log,
+           (const float*)dt, (float*)S, (u16*)o, as);
+    return (int)cudaGetLastError();
+}
+
+// coef: scratch of B * H * ceil(T/4) * 36 floats
+extern "C" int gdn_prefill_launch(const void* qkv, const void* a, const void* b, const void* A_log, const void* dt,
+                                  void* coef, void* o, void* S, int B, int T, int as, int fmt, void* stream) {
+    const int nc = (T + 3) / 4, total = B * H * nc;
+    LAUNCH(gdn_coef_kernel, (total + 3) / 4, 128, (const u64*)qkv, (const u16*)a, (const u16*)b, (const float*)A_log,
+           (const float*)dt, (float4*)coef, T, nc, total, as);
+    gdn_prefill_kernel<<<B * H * (D / W) / 2, 64, 0, (cudaStream_t)stream>>>(
+        (const u64*)qkv, (const float4*)coef, (float*)S, (u16*)o, T, nc);
+    return (int)cudaGetLastError();
+}
+
+extern "C" int add_norm_launch(void* h, const void* x, const void* w, void* n, int rows, float eps, int fmt, void* stream) {
+    LAUNCH(add_norm_kernel, rows, 256, (u64*)h, (const u64*)x, (const u64*)w, (u64*)n, eps);
+    return (int)cudaGetLastError();
+}
+
+extern "C" int swiglu_launch(const void* in, void* out, int rows, int fmt, void* stream) {
+    const size_t n4 = (size_t)rows * 896;
+    LAUNCH(swiglu_kernel, (unsigned)((n4 + 255) / 256), 256, (const u64*)in, (u64*)out, n4);
+    return (int)cudaGetLastError();
+}
