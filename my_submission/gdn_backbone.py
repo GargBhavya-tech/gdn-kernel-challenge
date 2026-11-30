@@ -7,15 +7,29 @@ import torch
 import torch.nn.functional as F
 
 import gdn_lib as G
-from gdnbench.model import rmsnorm_zc, rotate_half
 
 BF16 = torch.bfloat16
 GDN_OUT = 6144 + 2048 + 16 + 16          # fused [qkv | z | a | b]
 STRIDE4 = GDN_OUT // 4
 Z_OFF, A_OFF, B_OFF = 6144 * 2, 8192 * 2, 8208 * 2       # byte offsets inside a fused row
-BUCKET = 64                              # cache length granularity
+LAZY = 9                                 # pending state updates per layer (LAZY in gdn_kernels.cu)
+Q8_MAX_B = 2                             # decode batches up to this size use the int8 weights (see gemv8)
+BUCKET = 64                            # cache length granularity
 ROPE_LEN = 8192
 MAX_PREFILL_TOKENS = 65536               # larger prefills run in batch slices (sequences are independent) to bound memory
+
+
+def _quantize(w):
+    """w [O, I] -> int8 weights and bf16 scales (one per output and 64 inputs), in the layout of gemv8 in gdn_kernels.cu."""
+    qs, ss = [], []
+    for part in w.split(8192):
+        o, i = part.shape
+        x = part.float().view(o, i // 64, 64)
+        s = (x.abs().amax(-1) / 127).to(BF16)
+        q = (x / s.float().clamp(min=1e-30)[..., None]).round().clamp(-127, 127).to(torch.int8)
+        qs.append(q.view(o // 32, 32, i // 16, 16).transpose(1, 2).contiguous())
+        ss.append(s.view(o // 32, 32, i // 64).transpose(1, 2).contiguous())
+    return torch.cat(qs), torch.cat(ss)
 
 
 class _State:
@@ -25,7 +39,11 @@ class _State:
         dev = bb.embed.device
         self.key, self.graph, self.logits = (B, cap), None, None
         self.conv = {i: torch.zeros(B, 6144, 4, dtype=BF16, device=dev) for i in bb.gdn_layers}
-        self.ssm = {i: torch.zeros(B, 16, 128, 128, dtype=torch.float32, device=dev) for i in bb.gdn_layers}
+        if cap:                                  # recurrent states, see gdn_decode_lazy in gdn_kernels.cu
+            def z(*shape, dtype=torch.float32):
+                return {i: torch.zeros(B, 16, *shape, dtype=dtype, device=dev) for i in bb.gdn_layers}
+            self.sq, self.cs = z(128, 128, dtype=torch.float16), z(128)
+            self.pk, self.pd, self.om = z(LAZY, 128, dtype=BF16), z(LAZY, 128), z(LAZY)
         shape = (B, bb.kv, cap, bb.hd)
         self.k = {i: torch.zeros(shape, dtype=bb.mm, device=dev) for i in bb.attn_layers} if cap else {}
         self.v = {i: torch.zeros(shape, dtype=bb.mm, device=dev) for i in bb.attn_layers} if cap else {}
@@ -49,7 +67,7 @@ class Backbone:
         def norm(name):
             return W.pop(name).to(BF16).contiguous()
 
-        self.embed = W.pop("embed_tokens.weight").to(self.mm)
+        self.embed = W.pop("embed_tokens.weight").to(torch.float16)
         self.layers = []
         for i, t in enumerate(d.layer_types):
             p = f"layers.{i}."
@@ -67,6 +85,8 @@ class Backbone:
                 L.update(proj=fused(q, ("q_proj", "k_proj", "v_proj")), out=fused(q, ("o_proj",)),
                          q_norm=norm(q + "q_norm.weight"), k_norm=norm(q + "k_norm.weight"))
             self.layers.append(L)
+        self.q8 = {id(w): _quantize(w) for L in self.layers for w in (L["proj"], L["out"], L["mlp"], L["down"])}
+        self.q8[id(self.embed)] = _quantize(self.embed)          # for the LM head
         final = norm("norm.weight")
         # every sublayer output is added and immediately normalized for the next sublayer
         self.next_norm = [L["in_norm"] for L in self.layers[1:]] + [final]
@@ -79,6 +99,15 @@ class Backbone:
         self.st = None
 
     # ------------------------------------------------------------------ building blocks
+    def _linear(self, x, w):
+        """x [.., I] @ w^T. Decode inputs are [B, I]: small batches use the int8 copy of w."""
+        if x.dim() != 2 or x.shape[0] > Q8_MAX_B:
+            return F.linear(x, w)
+        q, s = self.q8[id(w)]
+        y = torch.empty(x.shape[0], w.shape[0], dtype=x.dtype, device=x.device)
+        G.gemv8(q.data_ptr(), s.data_ptr(), x.data_ptr(), y.data_ptr(), x.shape[1], w.shape[0], x.shape[0], int(x.dtype == torch.float16))
+        return y
+
     def _add_norm(self, h, x, w):
         n = torch.empty(h.shape, dtype=self.mm, device=h.device)
         G.add_norm(h.data_ptr(), 0 if x is None else x.data_ptr(), w.data_ptr(), n.data_ptr(), h.numel() // 1024,
@@ -86,72 +115,79 @@ class Backbone:
         return n
 
     def _mlp(self, L, n):
-        g = F.linear(n, L["mlp"])
+        g = self._linear(n, L["mlp"])
         u = torch.empty(*n.shape[:-1], 3584, dtype=self.mm, device=n.device)
         G.swiglu(g.data_ptr(), u.data_ptr(), n.numel() // 1024, self.fmt)
-        return F.linear(u, L["down"])
+        return self._linear(u, L["down"])
 
     def _gdn(self, i, L, n, st, T, b0=0):
         """n [B, 1024] (decode, T is None) or [B, T, 1024] (prefill of batch rows b0..).
-        Reads/writes st.conv[i], st.ssm[i]."""
+        Reads/writes st.conv[i] and the recurrent state of layer i."""
         B, dev, f = n.shape[0], n.device, self.fmt
-        p = F.linear(n, L["proj"])
+        p = self._linear(n, L["proj"])
         pp, A, dt = p.data_ptr(), L["A_log"].data_ptr(), L["dt_bias"].data_ptr()
         rows = n.numel() // 1024
         qkv = torch.empty(rows, 6144, dtype=BF16, device=dev)
         o = torch.empty(rows, 2048, dtype=BF16, device=dev)
         if T is None:
             G.conv1d_decode(pp, st.conv[i].data_ptr(), L["conv_w"].data_ptr(), qkv.data_ptr(), B, STRIDE4, f)
-            G.gdn_decode(qkv.data_ptr(), pp + A_OFF, pp + B_OFF, A, dt, st.ssm[i].data_ptr(), o.data_ptr(), B, GDN_OUT, f)
+            G.gdn_decode_lazy(qkv.data_ptr(), pp + A_OFF, pp + B_OFF, A, dt, st.sq[i].data_ptr(), st.cs[i].data_ptr(),
+                              st.pk[i].data_ptr(), st.pd[i].data_ptr(), st.om[i].data_ptr(), st.pos.data_ptr(),
+                              o.data_ptr(), B, self.gdn_layers.index(i) % LAZY, GDN_OUT, f)
         else:
             G.conv1d_prefill(pp, L["conv_w"].data_ptr(), qkv.data_ptr(), st.conv[i][b0:].data_ptr(), B, T, STRIDE4, f)
             coef = torch.empty(B * 16 * ((T + 3) // 4) * 36, dtype=torch.float32, device=dev)
-            G.gdn_prefill(qkv.data_ptr(), pp + A_OFF, pp + B_OFF, A, dt, coef.data_ptr(), o.data_ptr(),
-                          st.ssm[i][b0:].data_ptr(), B, T, GDN_OUT, f)
-            del coef
+            S = torch.empty(B, 16, 128, 128, dtype=torch.float32, device=dev)
+            G.gdn_prefill(qkv.data_ptr(), pp + A_OFF, pp + B_OFF, A, dt, coef.data_ptr(), o.data_ptr(), S.data_ptr(), B, T,
+                          GDN_OUT, f)
+            if st.key[1]:                        # decode steps will follow
+                G.gdn_pack(S.data_ptr(), st.sq[i][b0:].data_ptr(), st.cs[i][b0:].data_ptr(), st.om[i][b0:].data_ptr(), B)
+            del coef, S
         del qkv
         y = torch.empty(*n.shape[:-1], 2048, dtype=self.mm, device=dev)
         G.gated_rmsnorm(o.data_ptr(), pp + Z_OFF, L["norm_w"].data_ptr(), y.data_ptr(), rows * 16, self.d.eps, STRIDE4, f)
         del p, o
-        return F.linear(y, L["out"])
+        return self._linear(y, L["out"])
 
-    def _qkv_attn(self, L, n, cos, sin):
-        """n [B, T, 1024] -> q [B, heads, T, hd], k, v [B, kv, T, hd] (rotated, mm dtype), gate [B, T, heads*hd]."""
-        B, T, _ = n.shape
-        H, K, D, rd = self.heads, self.kv, self.hd, self.rd
-        p = F.linear(n, L["proj"]).to(BF16)
-        qg, k, v = p.split((2 * H * D, K * D, K * D), dim=-1)
-        q, gate = qg.view(B, T, H, 2 * D).chunk(2, dim=-1)
-        q = rmsnorm_zc(q, L["q_norm"], self.d.eps).transpose(1, 2)
-        k = rmsnorm_zc(k.view(B, T, K, D), L["k_norm"], self.d.eps).transpose(1, 2)
-        v = v.view(B, T, K, D).transpose(1, 2)
-        q = torch.cat((q[..., :rd] * cos + rotate_half(q[..., :rd]) * sin, q[..., rd:]), dim=-1)
-        k = torch.cat((k[..., :rd] * cos + rotate_half(k[..., :rd]) * sin, k[..., rd:]), dim=-1)
-        return q.to(self.mm), k.to(self.mm), v.to(self.mm), gate.reshape(B, T, -1)
+    def _attn_qkv(self, L, n, kc, vc, T, pos):
+        """n: B*T rows of 1024 -> the fused projection rows and q [B, heads, T, hd] (mm dtype). Writes the keys and values
+        of these T tokens into kc, vc [B, kv, cap, hd], from position 0 (pos None) or pos (a one-element GPU tensor)."""
+        rows = n.numel() // 1024
+        p = self._linear(n, L["proj"])
+        q = torch.empty(rows // T, self.heads, T, self.hd, dtype=self.mm, device=n.device)
+        G.attn_qkv(p.data_ptr(), L["q_norm"].data_ptr(), L["k_norm"].data_ptr(), self.cos.data_ptr(), self.sin.data_ptr(),
+                   0 if pos is None else pos.data_ptr(), q.data_ptr(), kc.data_ptr(), vc.data_ptr(), T, kc.shape[2], rows,
+                   self.d.eps, self.fmt)
+        return p, q
 
-    def _attn_out(self, L, out, gate):
-        return F.linear((out.to(BF16) * torch.sigmoid(gate)).to(self.mm), L["out"])
+    def _attn_out(self, L, p, out, T):
+        """p: fused projection rows; out [B, heads, T, hd]."""
+        if out.stride(-1) != 1:
+            out = out.contiguous()
+        sb, sh, st = (s // 4 for s in out.stride()[:3])
+        y = torch.empty(*p.shape[:-1], self.heads * self.hd, dtype=self.mm, device=p.device)
+        G.attn_gate(p.data_ptr(), out.data_ptr(), y.data_ptr(), out.shape[0] * T, T, sb, sh, st, self.fmt)
+        return self._linear(y, L["out"])
 
     def _attn_prefill(self, i, L, n, st, T, b0):
         B, rep = n.shape[0], self.heads // self.kv
-        q, k, v, gate = self._qkv_attn(L, n, self.cos[None, None, :T], self.sin[None, None, :T])
         if i in st.k:
-            st.k[i][b0:b0 + B, :, :T] = k
-            st.v[i][b0:b0 + B, :, :T] = v
-        k, v = (x[:, :, None].expand(-1, -1, rep, -1, -1).reshape(B, self.heads, T, self.hd) for x in (k, v))
+            kc, vc = st.k[i][b0:b0 + B], st.v[i][b0:b0 + B]
+        else:
+            kc, vc = (torch.empty(B, self.kv, T, self.hd, dtype=self.mm, device=n.device) for _ in range(2))
+        p, q = self._attn_qkv(L, n, kc, vc, T, None)
+        k, v = (x[:, :, None, :T].expand(-1, -1, rep, -1, -1).reshape(B, self.heads, T, self.hd) for x in (kc, vc))
         out = F.scaled_dot_product_attention(q, k, v, is_causal=True, scale=self.hd ** -0.5)
-        return self._attn_out(L, out.transpose(1, 2).reshape(B, T, -1), gate)
+        return self._attn_out(L, p, out, T)
 
-    def _attn_decode(self, i, L, n, st, cos, sin, hide):
+    def _attn_decode(self, i, L, n, st, hide):
         B, rep = n.shape[0], self.heads // self.kv
-        q, k, v, gate = self._qkv_attn(L, n[:, None], cos, sin)
-        st.k[i].index_copy_(2, st.pos, k)
-        st.v[i].index_copy_(2, st.pos, v)
+        p, q = self._attn_qkv(L, n, st.k[i], st.v[i], 1, st.pos)
         # heads sharing a key/value head are rows of one batched matmul, so keys and values are never repeated
         q = (q * self.hd ** -0.5).reshape(B, self.kv, rep, self.hd)
         s = q @ st.k[i].transpose(-1, -2)
         s = s.float().masked_fill(hide, float("-inf")).softmax(-1).to(self.mm)
-        return self._attn_out(L, (s @ st.v[i]).reshape(B, 1, -1), gate)[:, 0]
+        return self._attn_out(L, p, (s @ st.v[i]).reshape(B, self.heads, 1, self.hd), 1)
 
     def _prefill_rows(self, ids, st, T, b0):
         """Prefill of batch rows b0 .. b0 + len(ids): fills their part of the state, returns their last-token logits."""
@@ -162,20 +198,19 @@ class Backbone:
             n = self._add_norm(h, x, L["post_norm"])
             del x
             n = self._add_norm(h, self._mlp(L, n), self.next_norm[i])
-        return F.linear(n[:, -1], self.embed)
+        return F.linear(n[:, -1].to(torch.float16), self.embed)
 
     # ------------------------------------------------------------------ decode
     def _decode_step(self, st):
         h = F.embedding(st.ids, self.embed).to(BF16)
-        cos, sin = self.cos[st.pos][None, None], self.sin[st.pos][None, None]
-        hide = self.arange[:st.key[1]] > st.pos
+        hide =self.arange[:st.key[1]] > st.pos
         n = self._add_norm(h, None, self.layers[0]["in_norm"])
         for i, L in enumerate(self.layers):
-            x = self._gdn(i, L, n, st, None) if L["gdn"] else self._attn_decode(i, L, n, st, cos, sin, hide)
+            x = self._gdn(i, L, n, st, None) if L["gdn"] else self._attn_decode(i, L, n, st, hide)
             n = self._add_norm(h, x, L["post_norm"])
             n = self._add_norm(h, self._mlp(L, n), self.next_norm[i])
         st.pos.add_(1)
-        return F.linear(n, self.embed)
+        return self._linear(n.to(torch.float16), self.embed)
 
     def _drop_state(self):
         if self.st is not None:

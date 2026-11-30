@@ -1,0 +1,25 @@
+<!doctype html><meta charset=utf-8><title>conv1d_decode</title><style>@page{size:A4;margin:14mm 16mm}body{font:9.5pt/1.34 'Segoe UI',Arial,sans-serif;color:#111;margin:0}
+h1{font-size:15pt;margin:0 0 1mm}h1 code{font-size:15pt}.sub{color:#444;margin:0 0 2mm;font-size:9pt}
+h2{font-size:10.8pt;margin:2.6mm 0 1mm;border-bottom:0.6pt solid #999}p{margin:0 0 1.4mm}ul{margin:0 0 1.4mm;padding-left:5mm}li{margin-bottom:.7mm}
+code{font:8.7pt Consolas,monospace}table{border-collapse:collapse;margin:1mm 0 1.5mm;font-size:8.9pt}td,th{border:.5pt solid #aaa;padding:.7mm 2.2mm;text-align:right}th{background:#eee}td:first-child,th:first-child{text-align:left}
+pre{font:8.6pt/1.3 Consolas,monospace;background:#f4f4f4;padding:1.5mm 2mm;margin:0 0 1.5mm}</style>
+<h1><code>conv1d_decode</code></h1><p class=sub>One CUDA C++ kernel: <code>conv1d_decode_kernel</code> in <code>gdn_kernels.cu</code></p>
+<h2>What it computes</h2><p>One decode step of the depthwise convolution: shift each channel's 4-entry state left, append the new input, take the dot product with the channel's 4 weights, apply SiLU, and write the state back in place.
+Specialized for C = 6144 and K = 4; B is free.</p>
+<h2>How the work is divided</h2><ul>
+<li>One thread handles four channels: 1536 threads per sequence, in blocks of 256, so 6B blocks.</li>
+<li>State shift, dot product, SiLU and state write-back are fused in one pass.</li>
+<li>Threads are independent: no shared memory, synchronization or shuffles.</li></ul>
+<h2>Data movement and precision</h2><ul>
+<li>The state of one channel is 4 bf16 = 64 bits. Shift-and-append works on the packed bits with 32-bit shifts and ORs, so the state is exact.</li>
+<li>A thread reads its 4 inputs with one 64-bit load, and its 4 channel states and 16 weights with two 128-bit loads each. It writes the new state with two 128-bit stores and its 4 outputs with one 64-bit store.
+Each state byte is read once and written once, and neighbouring threads touch neighbouring bytes.</li>
+<li>The dot product (on the updated state) and SiLU (<code>__expf</code>, <code>__fdividef</code>) are fp32; only the output is rounded to bf16.</li>
+<li>The kernel is a template on the format of x. This slot runs <code>F=0</code> (bf16). The backbone uses <code>F=1</code> on GPUs without native bf16: fp16 values are rounded to bf16 on load, and the arithmetic is then the same. A stride argument lets it read x from a wider fused projection row.</li></ul>
+<h2>Measured performance</h2><p><b>Speedup: 6.40x</b> (full evaluation run). Colab Tesla T4 (no native bf16), handout <code>evaluate.py</code>. The speedup is the geometric mean over the benchmark shapes, against the baseline. The final scoring GPU is not known to us.</p><table><tr><th>Shape</th><th>B=1</th><th>B=32</th><th>B=256</th></tr><tr><td>Our time, ms (separate quick-mode run)</td><td>0.0058</td><td>0.019</td><td>0.139</td></tr></table>
+<p>Correctness: all <code>evaluate.py</code> cases pass. Worst y error 5e-5 (relative L2) and 1e-3 (max relative), limits 1e-2 and 2e-2; the updated state is exact.</p>
+<h2>Why it is fast, and what limits it</h2>
+<p>The baseline builds a shifted copy of the state, copies it back, and then converts, multiplies and sums in separate operations. Here the whole step is one kernel with one read and one write of the state.</p>
+<ul><li>At B = 256 the kernel reads and writes about 31 MB (25 MB of it state) in 0.139 ms, about 225 GB/s against the T4's theoretical 320 GB/s. This suggests that memory is the limit at large batches.</li>
+<li>At B = 1 only about 0.2 MB moves. The 5.8 µs is close to the 5.7 µs of our smallest <code>gated_rmsnorm</code> call, so we take it to be mostly the fixed cost of one kernel launch.</li></ul>
+<h2>Own work and existing code</h2><p>The kernel and its launcher are our own. Existing code used: the handout's <code>gdnbench.cuda.load_cuda</code> (nvcc build, ctypes), PyTorch for output allocation, and conversions from NVIDIA's <code>cuda_bf16.h</code> / <code>cuda_fp16.h</code>.</p>

@@ -457,6 +457,253 @@ __global__ void swiglu_kernel(const u64* __restrict__ in, u64* __restrict__ out,
     out[id] = pack_mm<F>(o);
 }
 
+// Gated DeltaNet decode with deferred state writes. The state of a head is
+//     S = cs[v] * Sq[k, v] + sum_j om[j] * pk[j, k] * pd[j, v]
+// Sq: fp16 base, every column scaled to [-1, 1]; cs: the fp32 column scales; pk (raw bf16 k), pd (fp32 delta), om: up to
+// LAZY pending rank-1 updates. A step only decays cs and om and appends one update. Every LAZY-th step of a layer folds
+// the pending updates into Sq; layers have different phases, so every step costs the same. om = 0 marks unused entries.
+constexpr int LAZY = 9;
+
+__global__ void gdn_pack_kernel(const float* __restrict__ S, u16* __restrict__ Sq, float* __restrict__ cs,
+                                float* __restrict__ om) {
+    const size_t idx = blockIdx.x;
+    const int t = threadIdx.x;
+    float s[D], mx = 0.f;
+#pragma unroll
+    for (int i = 0; i < D; ++i) s[i] = S[idx * D * D + i * D + t];
+#pragma unroll
+    for (int i = 0; i < D; ++i) mx = fmaxf(mx, fabsf(s[i]));
+    const float inv = mx > 1e-30f ? 1.f / mx : 0.f;
+#pragma unroll
+    for (int i = 0; i < D; ++i) Sq[idx * D * D + i * D + t] = __half_as_ushort(__float2half(s[i] * inv));
+    cs[idx * D + t] = mx;
+    if (t < LAZY) om[idx * LAZY + t] = 0.f;
+}
+
+// Same work split as gdn_decode: one block per head, one thread per value column of the base.
+template <int F>
+__global__ void gdn_decode_lazy_kernel(const u16* __restrict__ qkv, const u16* __restrict__ a, const u16* __restrict__ b,
+                                       const float* __restrict__ A_log, const float* __restrict__ dt, u16* __restrict__ Sq,
+                                       float* __restrict__ cs, u16* __restrict__ pk, float* __restrict__ pd,
+                                       float* __restrict__ om, const long long* __restrict__ pos, u16* __restrict__ o,
+                                       int phase, int as) {
+    __shared__ float sq[D], sk[D];
+    __shared__ float part[4][3 + 2 * LAZY];
+    __shared__ float km[LAZY][D];
+    const int t = threadIdx.x, lane = t & 31, warp = t >> 5;
+    const size_t idx = blockIdx.x;
+    const int h = (int)(idx % H);
+    const size_t bi = idx / H;
+    const u16* row = qkv + bi * 6144 + h * D + t;
+    u16* sp = Sq + idx * D * D + t;
+    u16* kp = pk + idx * LAZY * D + t;
+    float* dp = pd + idx * LAZY * D + t;
+    const int slot = (int)((*pos + phase) % LAZY);
+
+    float s[D], kj[LAZY], dj[LAZY], w[LAZY], acc[3 + 2 * LAZY];
+#pragma unroll
+    for (int i = 0; i < D; ++i) s[i] = half_bits(sp[i * D]);
+    const float c = cs[idx * D + t];
+    const u16 k_raw = row[2048];
+    const float q = bf_lo(row[0]), k = bf_lo(k_raw), v = bf_lo(row[4096]);
+#pragma unroll
+    for (int j = 0; j < LAZY; ++j) {
+        kj[j] = bf_lo(kp[j * D]);
+        dj[j] = dp[j * D];
+        w[j] = om[idx * LAZY + j];
+    }
+    sq[t] = q;
+    sk[t] = k;
+    acc[0] = q * q;
+    acc[1] = k * k;
+    acc[2] = q * k;
+#pragma unroll
+    for (int j = 0; j < LAZY; ++j) {
+        acc[3 + j] = kj[j] * q;
+        acc[3 + LAZY + j] = kj[j] * k;
+    }
+#pragma unroll
+    for (int m = 0; m < 3 + 2 * LAZY; ++m) {
+        const float x = warp_sum(acc[m]);
+        if (lane == 0) part[warp][m] = x;
+    }
+    __syncthreads();
+
+#pragma unroll
+    for (int m = 0; m < 3 + 2 * LAZY; ++m) acc[m] = part[0][m] + part[1][m] + part[2][m] + part[3][m];
+    const float rq = rsqrtf(acc[0] + L2_EPS) * Q_SCALE;
+    const float rk = rsqrtf(acc[1] + L2_EPS);
+    const float kq = acc[2] * rq * rk;
+    const float d = expf(-expf(A_log[h]) * softplus(load1<F>(a[bi * as + h]) + dt[h]));
+    const float beta = sigmoid(load1<F>(b[bi * as + h]));
+
+    float ks = 0.f, qs = 0.f;
+#pragma unroll
+    for (int i = 0; i < D; ++i) {
+        ks += s[i] * sk[i];
+        qs += s[i] * sq[i];
+    }
+    ks *= c;
+    qs *= c;
+#pragma unroll
+    for (int j = 0; j < LAZY; ++j) {
+        qs += w[j] * acc[3 + j] * dj[j];
+        ks += w[j] * acc[3 + LAZY + j] * dj[j];
+    }
+    const float delta = (v - d * rk * ks) * beta;
+    o[idx * D + t] = to_bf16(d * rq * qs + delta * kq);
+
+    if (slot != LAZY - 1) {                      // defer: append (k, delta), decay the scales
+        cs[idx * D + t] = c * d;
+        kp[slot * D] = k_raw;
+        dp[slot * D] = delta;
+        if (t < LAZY) om[idx * LAZY + t] = t == slot ? rk : w[t] * d;
+        return;
+    }
+    kj[LAZY - 1] = k;                            // fold all pending updates and this one into the base
+    dj[LAZY - 1] = delta;
+#pragma unroll
+    for (int j = 0; j < LAZY; ++j) km[j][t] = kj[j] * (j == LAZY - 1 ? rk : w[j] * d);
+    __syncthreads();
+    const float cd = c * d;
+    float mx = 0.f;
+#pragma unroll
+    for (int i = 0; i < D; ++i) {
+        float x = cd * s[i];
+#pragma unroll
+        for (int j = 0; j < LAZY; ++j) x += km[j][i] * dj[j];
+        s[i] = x;
+        mx = fmaxf(mx, fabsf(x));
+    }
+    const float inv = mx > 1e-30f ? 1.f / mx : 0.f;
+#pragma unroll
+    for (int i = 0; i < D; ++i) sp[i * D] = __half_as_ushort(__float2half(s[i] * inv));
+    cs[idx * D + t] = mx;
+    if (t < LAZY) om[idx * LAZY + t] = 0.f;
+}
+
+// Full attention, before the scores. A fused projection row is [8 x (q 256 | gate 256) | 2 x k 256 | 2 x v 256]. One warp
+// per (token, vector): q and k are RMS-normalized, their first 64 entries rotated; v is only copied. Keys and values go
+// straight to their place in the cache (cap tokens per sequence and head). pos0 == nullptr: positions start at 0.
+constexpr int AROW4 = 1280, AVEC = 12;     // u64 per fused row; 8 q + 2 k + 2 v
+__device__ __forceinline__ float rbf(float x) { return bf_lo(to_bf16(x)); }
+
+template <int F>
+__global__ void attn_qkv_kernel(const u64* __restrict__ p, const u64* __restrict__ wq, const u64* __restrict__ wk,
+                                const u64* __restrict__ cos_t, const u64* __restrict__ sin_t,
+                                const long long* __restrict__ pos0, u64* __restrict__ q, u64* __restrict__ kc,
+                                u64* __restrict__ vc, int T, int cap, int total, float eps) {
+    const int lane = threadIdx.x & 31;
+    const int id = blockIdx.x * (blockDim.x / 32) + threadIdx.x / 32;
+    if (id >= total) return;
+    const int vec = id % AVEC, row = id / AVEC;
+    const int b = row / T, t = row % T;
+    const int pos = t + (pos0 ? (int)*pos0 : 0);
+    const u64* src = p + (size_t)row * AROW4 + (vec < 8 ? vec * 128 : 1024 + (vec - 8) * 64) + lane * 2;
+    float x[8];
+    unpack4(as_bf16<F>(src[0]), x);
+    unpack4(as_bf16<F>(src[1]), x + 4);
+    if (vec < 10) {
+        const u64* w = (vec < 8 ? wq : wk) + lane * 2;
+        float wf[8], y[8], ss = 0.f;
+        unpack4(w[0], wf);
+        unpack4(w[1], wf + 4);
+#pragma unroll
+        for (int i = 0; i < 8; ++i) ss += x[i] * x[i];
+        const float inv = rsqrtf(warp_sum(ss) * (1.f / 256.f) + eps);
+#pragma unroll
+        for (int i = 0; i < 8; ++i) x[i] = rbf(x[i] * inv * (1.f + wf[i]));
+#pragma unroll
+        for (int i = 0; i < 8; ++i) y[i] = __shfl_xor_sync(0xffffffffu, x[i], 4);     // the entry 32 places away
+        if (lane < 8) {
+            float c[8], s[8];
+            const size_t j = (size_t)pos * 16 + lane * 2;
+            unpack4(cos_t[j], c);
+            unpack4(cos_t[j + 1], c + 4);
+            unpack4(sin_t[j], s);
+            unpack4(sin_t[j + 1], s + 4);
+            const float sg = lane < 4 ? -1.f : 1.f;
+#pragma unroll
+            for (int i = 0; i < 8; ++i) x[i] = rbf(x[i] * c[i]) + rbf(sg * y[i] * s[i]);
+        }
+    }
+    u64* dst = vec < 8    ? q + ((size_t)(b * 8 + vec) * T + t) * 64
+               : vec < 10 ? kc + ((size_t)(b * 2 + vec - 8) * cap + pos) * 64
+                          : vc + ((size_t)(b * 2 + vec - 10) * cap + pos) * 64;
+    dst[lane * 2] = pack_mm<F>(x);
+    dst[lane * 2 + 1] = pack_mm<F>(x + 4);
+}
+
+// Full attention, after the values: y[token, head, :] = out[b, head, t, :] * sigmoid(gate), the gate read from the fused
+// projection row. sb, sh, st: u64 strides of out along batch, head and token.
+template <int F>
+__global__ void attn_gate_kernel(const u64* __restrict__ p, const u64* __restrict__ out, u64* __restrict__ y, int T, size_t n4,
+                                 int sb, int sh, int st) {
+    const size_t id = (size_t)blockIdx.x * blockDim.x + threadIdx.x;
+    if (id >= n4) return;
+    const size_t row = id / 512;
+    const int c = (int)(id % 512), h = c / 64, e = c % 64;
+    const size_t b = row / T, t = row % T;
+    float xf[4], gf[4], o[4];
+    unpack4(as_bf16<F>(out[b * sb + (size_t)h * sh + t * st + e]), xf);
+    unpack4(as_bf16<F>(p[row * AROW4 + h * 128 + 64 + e]), gf);
+#pragma unroll
+    for (int i = 0; i < 4; ++i) o[i] = xf[i] * rbf(sigmoid(gf[i]));
+    y[id] = pack_mm<F>(o);
+}
+
+// y = W x for NB rows x [NB, I] -> y [NB, O], W in int8 with one bf16 scale per output and 64 consecutive inputs. At small
+// batches a decode step is limited by reading the weights, so halving their bytes is what counts. Layout: one warp owns 32
+// outputs; w [O/32][I/16][32][16] and s [O/32][I/64][32], so every load is contiguous across its lanes. I % 256 == 0,
+// O % 32 == 0. x is kept in shared memory as fp32.
+template <int F, int NB>
+__global__ void gemv8_kernel(const uint4* __restrict__ w, const u16* __restrict__ s, const u16* __restrict__ x,
+                             u16* __restrict__ y, int I, int O) {
+    extern __shared__ float xs[];
+    const int lane = threadIdx.x & 31;
+    const int tile = blockIdx.x * (blockDim.x / 32) + threadIdx.x / 32;
+    for (int i = threadIdx.x; i < I; i += blockDim.x)
+#pragma unroll
+        for (int b = 0; b < NB; ++b) xs[b * I + i] = F ? half_bits(x[b * I + i]) : bf_lo(x[b * I + i]);
+    __syncthreads();
+    if (tile * 32 >= O) return;
+    const uint4* wp = w + (size_t)tile * (I / 16) * 32 + lane;
+    const u16* sp = s + (size_t)tile * (I / 64) * 32 + lane;
+    float acc[NB];
+#pragma unroll
+    for (int b = 0; b < NB; ++b) acc[b] = 0.f;
+    for (int g = 0; g < I / 64; g += 4) {
+        uint4 p[16];
+        float sc[4];
+#pragma unroll
+        for (int k = 0; k < 16; ++k) p[k] = wp[(g * 4 + k) * 32];
+#pragma unroll
+        for (int k = 0; k < 4; ++k) sc[k] = bf_lo(sp[(g + k) * 32]);
+#pragma unroll
+        for (int k = 0; k < 4; ++k) {
+            float a[NB];
+#pragma unroll
+            for (int b = 0; b < NB; ++b) a[b] = 0.f;
+#pragma unroll
+            for (int m = 0; m < 16; ++m) {
+                const uint4 q4 = p[k * 4 + m / 4];
+                const u32 z = m % 4 == 0 ? q4.x : m % 4 == 1 ? q4.y : m % 4 == 2 ? q4.z : q4.w;
+#pragma unroll
+                for (int c = 0; c < 4; ++c) {
+                    const float q = (float)(signed char)(z >> (8 * c));
+#pragma unroll
+                    for (int b = 0; b < NB; ++b) a[b] += q * xs[b * I + (g + k) * 64 + m * 4 + c];
+                }
+            }
+#pragma unroll
+            for (int b = 0; b < NB; ++b) acc[b] += sc[k] * a[b];
+        }
+    }
+#pragma unroll
+    for (int b = 0; b < NB; ++b)
+        y[(size_t)b * O + tile * 32 + lane] = F ? __half_as_ushort(__float2half(acc[b])) : to_bf16(acc[b]);
+}
+
 // ------------------------------------------------------------------------------------------------ launchers
 #define LAUNCH(kernel, grid, block, ...)                                                   \
     do {                                                                                   \
@@ -506,6 +753,49 @@ extern "C" int gdn_prefill_launch(const void* qkv, const void* a, const void* b,
 
 extern "C" int add_norm_launch(void* h, const void* x, const void* w, void* n, int rows, float eps, int fmt, void* stream) {
     LAUNCH(add_norm_kernel, rows, 256, (u64*)h, (const u64*)x, (const u64*)w, (u64*)n, eps);
+    return (int)cudaGetLastError();
+}
+
+extern "C" int gdn_pack_launch(const void* S, void* Sq, void* cs, void* om, int B, void* stream) {
+    gdn_pack_kernel<<<B * H, D, 0, (cudaStream_t)stream>>>((const float*)S, (u16*)Sq, (float*)cs, (float*)om);
+    return (int)cudaGetLastError();
+}
+
+extern "C" int gdn_decode_lazy_launch(const void* qkv, const void* a, const void* b, const void* A_log, const void* dt,
+                                      void* Sq, void* cs, void* pk, void* pd, void* om, const void* pos, void* o, int B,
+                                      int phase, int as, int fmt, void* stream) {
+    LAUNCH(gdn_decode_lazy_kernel, B * H, D, (const u16*)qkv, (const u16*)a, (const u16*)b, (const float*)A_log,
+           (const float*)dt, (u16*)Sq, (float*)cs, (u16*)pk, (float*)pd, (float*)om, (const long long*)pos, (u16*)o, phase, as);
+    return (int)cudaGetLastError();
+}
+
+extern "C" int attn_qkv_launch(const void* p, const void* wq, const void* wk, const void* cos_t, const void* sin_t,
+                               const void* pos0, void* q, void* kc, void* vc, int T, int cap, int rows, float eps, int fmt,
+                               void* stream) {
+    const int total = rows * AVEC;
+    LAUNCH(attn_qkv_kernel, (total + 7) / 8, 256, (const u64*)p, (const u64*)wq, (const u64*)wk, (const u64*)cos_t,
+           (const u64*)sin_t, (const long long*)pos0, (u64*)q, (u64*)kc, (u64*)vc, T, cap, total, eps);
+    return (int)cudaGetLastError();
+}
+
+extern "C" int attn_gate_launch(const void* p, const void* out, void* y, int rows, int T, int sb, int sh, int st, int fmt,
+                                void* stream) {
+    const size_t n4 = (size_t)rows * 512;
+    LAUNCH(attn_gate_kernel, (unsigned)(n4 / 256), 256, (const u64*)p, (const u64*)out, (u64*)y, T, n4, sb, sh, st);
+    return (int)cudaGetLastError();
+}
+
+extern "C" int gemv8_launch(const void* w, const void* s, const void* x, void* y, int I, int O, int B, int fmt, void* stream) {
+    const int warps = O >= 4096 ? 4 : 1;         // per block; few outputs: one-warp blocks, so more SMs take part
+    const int blocks = (O / 32 + warps - 1) / warps;
+    const size_t sh = (size_t)B * I * sizeof(float);
+#define GEMV8(F, NB)                                                                     \
+    gemv8_kernel<F, NB><<<blocks, warps * 32, sh, (cudaStream_t)stream>>>((const uint4*)w, (const u16*)s, (const u16*)x, \
+                                                                          (u16*)y, I, O)
+    if (B == 1) { if (fmt) GEMV8(1, 1); else GEMV8(0, 1); }
+    else if (B == 2) { if (fmt) GEMV8(1, 2); else GEMV8(0, 2); }
+    else return (int)cudaErrorInvalidValue;
+#undef GEMV8
     return (int)cudaGetLastError();
 }
 

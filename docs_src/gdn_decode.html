@@ -1,0 +1,24 @@
+<!doctype html><meta charset=utf-8><title>gdn_decode</title><style>@page{size:A4;margin:14mm 16mm}body{font:9.5pt/1.34 'Segoe UI',Arial,sans-serif;color:#111;margin:0}
+h1{font-size:15pt;margin:0 0 1mm}h1 code{font-size:15pt}.sub{color:#444;margin:0 0 2mm;font-size:9pt}
+h2{font-size:10.8pt;margin:2.6mm 0 1mm;border-bottom:0.6pt solid #999}p{margin:0 0 1.4mm}ul{margin:0 0 1.4mm;padding-left:5mm}li{margin-bottom:.7mm}
+code{font:8.7pt Consolas,monospace}table{border-collapse:collapse;margin:1mm 0 1.5mm;font-size:8.9pt}td,th{border:.5pt solid #aaa;padding:.7mm 2.2mm;text-align:right}th{background:#eee}td:first-child,th:first-child{text-align:left}
+pre{font:8.6pt/1.3 Consolas,monospace;background:#f4f4f4;padding:1.5mm 2mm;margin:0 0 1.5mm}</style>
+<h1><code>gdn_decode</code></h1><p class=sub>One CUDA C++ kernel: <code>gdn_decode_kernel</code> in <code>gdn_kernels.cu</code></p>
+<h2>What it computes</h2><p>One token of the gated delta rule for every sequence and head, updating the fp32 state S <code>[B,16,128,128]</code> in place. Specialized for H = 16 and D = 128; B is free.
+The output is written in terms of the old state, so both matrix products come from a single read of S. With d the decay, k^ and q^ the normalized vectors (q^ includes 1/sqrt(128)), and S the state before the step:</p>
+<pre>delta = beta (v - d S^T k^)        o = d S^T q^ + delta (k^.q^)        S &lt;- d S + k^ delta^T</pre>
+<h2>How the work is divided</h2><ul>
+<li>One block per (sequence, head), 128 threads, <code>16B</code> blocks. Thread t owns value column t: it computes S<sup>T</sup>q and S<sup>T</sup>k for that column, its output element and the updated column.</li>
+<li>Fused: q and k norms, q·k, decay, β, both products, output and state update.</li>
+<li>The norms and q·k are summed by warp shuffles, then across the block's 4 warps through shared memory. There is one <code>__syncthreads</code>.</li></ul>
+<h2>Data movement and precision</h2><ul>
+<li>Each thread loads its whole 128-entry column of S into registers before the barrier, so S is read once and written once. Loads and stores go row by row: the block's 128 threads touch 512 consecutive bytes at a time.</li>
+<li>Shared memory holds q and k as fp32 (1 KB) and four partial sums per warp (64 bytes). Every thread reads all 128 entries of both vectors.</li>
+<li>q, k and v are read as bf16 from the <code>[B,6144]</code> row. q and k are not normalized element by element; their reciprocal norms enter as scalars. Arithmetic and state are fp32, and only o is rounded to bf16.</li>
+<li>The kernel is a template on the format of a and b. This slot runs <code>F=0</code> (bf16); qkv is always bf16. The backbone decodes with a separate kernel (see <code>backbone.pdf</code>).</li></ul>
+<h2>Measured performance</h2><p><b>Speedup: 5.32x</b> (full evaluation run). Colab Tesla T4 (no native bf16), handout <code>evaluate.py</code>. The speedup is the geometric mean over the benchmark shapes, against the baseline. The final scoring GPU is not known to us.</p><table><tr><th>Shape</th><th>B=1</th><th>B=32</th><th>B=256</th></tr><tr><td>Our time, ms (separate quick-mode run)</td><td>0.0123</td><td>0.325</td><td>2.53</td></tr></table>
+<p>Correctness: all <code>evaluate.py</code> cases pass. Worst o error 1e-4 (relative L2) and 2e-3 (max relative), limits 1e-2 and 2e-2; worst state error 7e-8 and 2e-7, limits 1e-3 and 2e-3.</p>
+<h2>Why it is fast, and what limits it</h2>
+<p>The baseline forms the decayed state, the prediction, the updated state and the output in separate tensor operations, and then copies the result into the state. Here S crosses memory once in each direction and stays in registers in between.</p>
+<p>At B = 256, S is 268 MB, so a step must read and write 537 MB; doing that in 2.53 ms is about 200 GB/s, against the T4's theoretical 320 GB/s. The kernel is memory-bound there, and the in-place fp32 state fixes the number of bytes. Batch 32 runs at about the same rate (67 MB in 0.325 ms).</p>
+<h2>Own work and existing code</h2><p>The kernel and its launcher are our own. The recurrence is from Yang et al. (ICLR 2025), as given in the handout. Existing code used: the handout's <code>gdnbench.cuda.load_cuda</code> (nvcc build, ctypes), PyTorch for output allocation, and conversions from NVIDIA's <code>cuda_bf16.h</code> / <code>cuda_fp16.h</code>.</p>

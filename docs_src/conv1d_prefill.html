@@ -1,0 +1,24 @@
+<!doctype html><meta charset=utf-8><title>conv1d_prefill</title><style>@page{size:A4;margin:14mm 16mm}body{font:9.5pt/1.34 'Segoe UI',Arial,sans-serif;color:#111;margin:0}
+h1{font-size:15pt;margin:0 0 1mm}h1 code{font-size:15pt}.sub{color:#444;margin:0 0 2mm;font-size:9pt}
+h2{font-size:10.8pt;margin:2.6mm 0 1mm;border-bottom:0.6pt solid #999}p{margin:0 0 1.4mm}ul{margin:0 0 1.4mm;padding-left:5mm}li{margin-bottom:.7mm}
+code{font:8.7pt Consolas,monospace}table{border-collapse:collapse;margin:1mm 0 1.5mm;font-size:8.9pt}td,th{border:.5pt solid #aaa;padding:.7mm 2.2mm;text-align:right}th{background:#eee}td:first-child,th:first-child{text-align:left}
+pre{font:8.6pt/1.3 Consolas,monospace;background:#f4f4f4;padding:1.5mm 2mm;margin:0 0 1.5mm}</style>
+<h1><code>conv1d_prefill</code></h1><p class=sub>One CUDA C++ kernel: <code>conv1d_prefill_kernel</code> in <code>gdn_kernels.cu</code></p>
+<h2>What it computes</h2><p>The causal depthwise convolution of width 4 over the 6144 q/k/v channels, followed by SiLU, plus the last four inputs of every channel as <code>conv_state</code>.
+Specialized for C = 6144, K = 4 and the <code>[B,T,C]</code> layout. B and T are free: inputs before t = 0 are zero, and T need not be a multiple of the tile length.</p>
+<h2>How the work is divided</h2><ul>
+<li>Grid <code>(12, ceil(T/64), B)</code>, 128 threads per block. A block owns 512 channels × 64 tokens of one sequence; a thread owns 4 channels for those 64 tokens.</li>
+<li>A thread walks down the time axis 8 tokens per iteration (unrolled) and carries the previous 3 inputs of its channels in registers as a sliding window. A tile that does not start at t = 0 first reads the 3 rows before it.</li>
+<li>Convolution, SiLU and state output are fused. In the tile with the last token, each thread already holds its channels' last four inputs; it transposes them in registers to <code>[C,K]</code> order and writes the state.</li>
+<li>Threads are independent: no shared memory, synchronization, shuffles or scratch memory.</li></ul>
+<h2>Data movement and precision</h2><ul>
+<li>Four bf16 channels are one 64-bit load or store. For one token, the block's 128 threads touch 1024 consecutive bytes, so accesses are contiguous.</li>
+<li>Each input is read once, plus 3 warm-up rows per 64-token tile (under 5%). Each output is written once. A thread loads its 16 weights once and keeps them in registers.</li>
+<li>Inputs are unpacked from bf16 to fp32 by shifts. The dot product and SiLU (<code>__expf</code>, <code>__fdividef</code>) are fp32, and only the result is rounded to bf16. The state is a copy of the input bits, so it is exact.</li>
+<li>The kernel is a template on the format of x. This slot runs <code>F=0</code> (bf16). The backbone uses <code>F=1</code> on GPUs without native bf16: fp16 values are rounded to bf16 on load, and the arithmetic is then the same. A stride argument lets it read the first 6144 channels of a wider fused projection row.</li></ul>
+<h2>Measured performance</h2><p><b>Speedup: 25.05x</b> (full evaluation run). Colab Tesla T4 (no native bf16), handout <code>evaluate.py</code>. The speedup is the geometric mean over the benchmark shapes, against the baseline. The final scoring GPU is not known to us.</p><table><tr><th>Shape</th><th>1×4096</th><th>4×2048</th><th>1×16384</th></tr><tr><td>Our time, ms (separate quick-mode run)</td><td>0.48</td><td>0.94</td><td>1.86</td></tr></table>
+<p>Correctness: all <code>evaluate.py</code> cases pass. Worst y error 5e-5 (relative L2) and 1e-3 (max relative), limits 1e-2 and 2e-2; <code>conv_state</code> is exact.</p>
+<h2>Why it is fast, and what limits it</h2>
+<p>The baseline pads an fp32 copy of the input, sums four shifted and weighted slices, and then runs SiLU and the cast, with fp32 intermediates in memory. Here one pass reads each input about once and keeps every intermediate in registers.</p>
+<p>The kernel moves about 200 GB/s (1×4096: 50 MB read and 50 MB written, plus the tile overlap, in 0.48 ms) against the T4's theoretical 320 GB/s, so it is memory-bound. Input and output are already touched about once each, so there is little left to remove.</p>
+<h2>Own work and existing code</h2><p>The kernel and its launcher are our own. Existing code used: the handout's <code>gdnbench.cuda.load_cuda</code> (nvcc build, ctypes), PyTorch for output allocation, and conversions from NVIDIA's <code>cuda_bf16.h</code> / <code>cuda_fp16.h</code>.</p>
