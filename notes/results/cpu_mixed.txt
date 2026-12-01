@@ -1,0 +1,5 @@
+8 x 256 tokens, 1025 s
+state fp16                       top1 0.9990 (2 of 2048 wrong)  KL 5.80e-04 max 4.39e-03
+state int8, 25% of heads fp16    top1 0.9897 (21 of 2048 wrong)  KL 1.99e-03 max 3.18e-02
+state int8, 50% of heads fp16    top1 0.9946 (11 of 2048 wrong)  KL 8.31e-04 max 1.47e-02
+state int8, 75% of heads fp16    top1 0.9990 (2 of 2048 wrong)  KL 6.33e-04 max 5.44e-03

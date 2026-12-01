@@ -1,0 +1,6 @@
+4 x 640 tokens, 98 s
+copy                             top1 1.0000 (0 of 2560 wrong)  KL 0.00e+00 max 0.00e+00
+after 128 tokens: state left (median) 8.7e-02; heads below 1e-3: 0.395, below 1e-2: 0.437, still above 0.5: 0.421  (1152 heads)
+after 256 tokens: state left (median) 4.7e-03; heads below 1e-3: 0.482, below 1e-2: 0.521, still above 0.5: 0.372  (1152 heads)
+after 384 tokens: state left (median) 1.6e-04; heads below 1e-3: 0.517, below 1e-2: 0.550, still above 0.5: 0.340  (1152 heads)
+after 512 tokens: state left (median) 5.7e-06; heads below 1e-3: 0.548, below 1e-2: 0.560, still above 0.5: 0.299  (1152 heads)

@@ -3,6 +3,25 @@
 Written 1 December 2026, after the Colab GPU limit was reached. Two kinds of evidence appear below and are kept apart:
 **measured on a GPU** (Colab T4) and **checked on this PC's CPU only** (accuracy or correctness, never speed).
 
+## 0a. Newest result: `main` after the second idea list (Kaggle T4)
+
+**End to end 8.21x and 8.18x** (two runs; was 7.70x / 7.65x): prefill 7.61x and 7.75x, decode batch 1 **9.43x (4.21 ms, was 5.55)**,
+batch 32 8.04x (12.35 ms). Kernels 25.10x, 6.31x, 7.19x, 5.28x, 7.94x, all correct. Accuracy: development set 99.71%; batch 1
+99.00% (4,608 positions, fp16 mode) and 99.23% (7,680, forced bf16). Both audits pass except "memory released" (section 0).
+
+| Idea | Result | Verdict |
+|---|---|---|
+| Int8 kernel split over four warps for small outputs | 0.090 -> 0.041 ms on 1024x3584 (fp16: 0.058) | **Merged: batch-1 decode 5.4 -> 4.2 ms** |
+| Fused decode layer | 1-2% per step | **Merged** |
+| Gate-decay restarts (adaptive, safe for any input) | correct; 3.3 -> 4.6 / 6.1 / 8.3 ms with 2 / 4 / 8 pieces | Rejected on T4; may help a larger GPU |
+| Decay of real heads | after 512 tokens 30% of 1,152 head-sequences keep over half their state by decay alone; 55% are below 1e-3 | A fixed 6-8 chunk warmup is unsafe here |
+| Int8 GEMM on fp16 tensor cores | batch 4: 7.8 -> 6.6 ms, batch 8: 8.3 -> 7.8, batch 16: 9.7 -> 11.6, batch 32: 12.4 -> 20.5 | Not merged; top-1 everywhere-int8 99.37% |
+| W8A8 | 94.3% top-1 (CPU, 3,072 positions) | Rejected (kill rule 99.3%) |
+| Mixed state, 25 / 50 / 75% of heads fp16, rest int8 | 98.97 / 99.46 / 99.90% (CPU, 2,048 positions) | Not worth it: about 1-3% at batch 32 |
+| Keep/revert tile tuning | nothing above 1% | Current tiles kept |
+| Compile for sm_75, 80, 86, 89, 90 | submission, int8 GEMM and restarts compile for all; tensor-core prefill for sm_80 and newer after a fix | Compiles; not run on newer GPUs |
+| Neumann inverse | not tried | The 16x16 solve runs in parallel beforehand |
+
 ## 0. Kaggle run (later on 1 December, Tesla T4, torch 2.11) - the newest GPU results
 
 | End to end | `main`, run 1 / 2 | fused decode layer (`gpu-pending`), run 1 / 2 |

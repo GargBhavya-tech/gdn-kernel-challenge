@@ -1,0 +1,6 @@
+12 x 256 tokens, 882 s
+fp16                             top1 0.9984 (5 of 3072 wrong)  KL 5.81e-04 max 5.66e-03
+W8 g64, A16                      top1 0.9951 (15 of 3072 wrong)  KL 1.24e-03 max 1.29e-02
+W8 g64, A8                       top1 0.9427 (176 of 3072 wrong)  KL 1.79e-02 max 5.88e-01
+W8 per row, A8                   top1 0.9408 (182 of 3072 wrong)  KL 1.79e-02 max 5.50e-01
+W16, A8                          top1 0.9466 (164 of 3072 wrong)  KL 1.69e-02 max 7.82e-01
