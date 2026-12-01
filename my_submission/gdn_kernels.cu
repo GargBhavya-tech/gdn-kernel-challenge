@@ -463,18 +463,9 @@ __global__ void swiglu_kernel(const u64* __restrict__ in, u64* __restrict__ out,
 // LAZY pending rank-1 updates. A step only decays cs and om and appends one update. Every LAZY-th step of a layer folds
 // the pending updates into Sq; layers have different phases, so every step costs the same. om = 0 marks unused entries.
 constexpr int LAZY = 9;
-#ifndef STATE_BITS
-#define STATE_BITS 16                // base format: 16 = fp16, 8 = int8 (value * 127)
-#endif
-#if STATE_BITS == 8
-typedef signed char state_t;
-__device__ __forceinline__ float st_load(state_t x) { return (float)x * (1.f / 127.f); }
-__device__ __forceinline__ state_t st_store(float x) { return (state_t)rintf(x * 127.f); }
-#else
-typedef u16 state_t;
+typedef u16 state_t;                 // base format: fp16
 __device__ __forceinline__ float st_load(state_t x) { return half_bits(x); }
 __device__ __forceinline__ state_t st_store(float x) { return __half_as_ushort(__float2half(x)); }
-#endif
 
 __global__ void gdn_pack_kernel(const float* __restrict__ S, state_t* __restrict__ Sq, float* __restrict__ cs,
                                 float* __restrict__ om) {
@@ -492,109 +483,7 @@ __global__ void gdn_pack_kernel(const float* __restrict__ S, state_t* __restrict
     if (t < LAZY) om[idx * LAZY + t] = 0.f;
 }
 
-// Same work split as gdn_decode: one block per head, one thread per value column of the base.
-template <int F>
-__global__ void gdn_decode_lazy_kernel(const u16* __restrict__ qkv, const u16* __restrict__ a, const u16* __restrict__ b,
-                                       const float* __restrict__ A_log, const float* __restrict__ dt, u16* __restrict__ Sq,
-                                       float* __restrict__ cs, u16* __restrict__ pk, float* __restrict__ pd,
-                                       float* __restrict__ om, const long long* __restrict__ pos, u16* __restrict__ o,
-                                       int phase, int as) {
-    __shared__ float sq[D], sk[D];
-    __shared__ float part[4][3 + 2 * LAZY];
-    __shared__ float km[LAZY][D];
-    const int t = threadIdx.x, lane = t & 31, warp = t >> 5;
-    const size_t idx = blockIdx.x;
-    const int h = (int)(idx % H);
-    const size_t bi = idx / H;
-    const u16* row = qkv + bi * 6144 + h * D + t;
-    u16* sp = Sq + idx * D * D + t;
-    u16* kp = pk + idx * LAZY * D + t;
-    float* dp = pd + idx * LAZY * D + t;
-    const int slot = (int)((*pos + phase) % LAZY);
-
-    float s[D], kj[LAZY], dj[LAZY], w[LAZY], acc[3 + 2 * LAZY];
-#pragma unroll
-    for (int i = 0; i < D; ++i) s[i] = half_bits(sp[i * D]);
-    const float c = cs[idx * D + t];
-    const u16 k_raw = row[2048];
-    const float q = bf_lo(row[0]), k = bf_lo(k_raw), v = bf_lo(row[4096]);
-#pragma unroll
-    for (int j = 0; j < LAZY; ++j) {
-        kj[j] = bf_lo(kp[j * D]);
-        dj[j] = dp[j * D];
-        w[j] = om[idx * LAZY + j];
-    }
-    sq[t] = q;
-    sk[t] = k;
-    acc[0] = q * q;
-    acc[1] = k * k;
-    acc[2] = q * k;
-#pragma unroll
-    for (int j = 0; j < LAZY; ++j) {
-        acc[3 + j] = kj[j] * q;
-        acc[3 + LAZY + j] = kj[j] * k;
-    }
-#pragma unroll
-    for (int m = 0; m < 3 + 2 * LAZY; ++m) {
-        const float x = warp_sum(acc[m]);
-        if (lane == 0) part[warp][m] = x;
-    }
-    __syncthreads();
-
-#pragma unroll
-    for (int m = 0; m < 3 + 2 * LAZY; ++m) acc[m] = part[0][m] + part[1][m] + part[2][m] + part[3][m];
-    const float rq = rsqrtf(acc[0] + L2_EPS) * Q_SCALE;
-    const float rk = rsqrtf(acc[1] + L2_EPS);
-    const float kq = acc[2] * rq * rk;
-    const float d = expf(-expf(A_log[h]) * softplus(load1<F>(a[bi * as + h]) + dt[h]));
-    const float beta = sigmoid(load1<F>(b[bi * as + h]));
-
-    float ks = 0.f, qs = 0.f;
-#pragma unroll
-    for (int i = 0; i < D; ++i) {
-        ks += s[i] * sk[i];
-        qs += s[i] * sq[i];
-    }
-    ks *= c;
-    qs *= c;
-#pragma unroll
-    for (int j = 0; j < LAZY; ++j) {
-        qs += w[j] * acc[3 + j] * dj[j];
-        ks += w[j] * acc[3 + LAZY + j] * dj[j];
-    }
-    const float delta = (v - d * rk * ks) * beta;
-    o[idx * D + t] = to_bf16(d * rq * qs + delta * kq);
-
-    if (slot != LAZY - 1) {                      // defer: append (k, delta), decay the scales
-        cs[idx * D + t] = c * d;
-        kp[slot * D] = k_raw;
-        dp[slot * D] = delta;
-        if (t < LAZY) om[idx * LAZY + t] = t == slot ? rk : w[t] * d;
-        return;
-    }
-    kj[LAZY - 1] = k;                            // fold all pending updates and this one into the base
-    dj[LAZY - 1] = delta;
-#pragma unroll
-    for (int j = 0; j < LAZY; ++j) km[j][t] = kj[j] * (j == LAZY - 1 ? rk : w[j] * d);
-    __syncthreads();
-    const float cd = c * d;
-    float mx = 0.f;
-#pragma unroll
-    for (int i = 0; i < D; ++i) {
-        float x = cd * s[i];
-#pragma unroll
-        for (int j = 0; j < LAZY; ++j) x += km[j][i] * dj[j];
-        s[i] = x;
-        mx = fmaxf(mx, fabsf(x));
-    }
-    const float inv = mx > 1e-30f ? 1.f / mx : 0.f;
-#pragma unroll
-    for (int i = 0; i < D; ++i) sp[i * D] = __half_as_ushort(__float2half(s[i] * inv));
-    cs[idx * D + t] = mx;
-    if (t < LAZY) om[idx * LAZY + t] = 0.f;
-}
-
-// A whole Gated DeltaNet layer step between its two matmuls: conv1d_decode, gdn_decode_lazy and gated_rmsnorm in one launch.
+// A whole Gated DeltaNet layer step between its two matmuls: conv1d_decode, the deferred-write recurrence above and gated_rmsnorm in one launch.
 // All three are local to a head, so a block (one per sequence and head, one thread per value column) needs nothing from
 // the others. p: fused projection rows [qkv 6144 | z 2048 | a 16 | b 16]; y: [B, 2048], the input of the output matmul.
 // The conv outputs and o are rounded to bf16 as if they had been stored.
@@ -688,7 +577,7 @@ __global__ void gdn_layer_kernel(const u16* __restrict__ p, u64* __restrict__ co
     const float ss = warp_sum(o * o);
     if (lane == 0) pn[warp] = ss;
     const bool fold = slot == LAZY - 1;
-    if (fold) {                                  // fold all pending updates and this one into the base, see gdn_decode_lazy
+    if (fold) {                                  // fold all pending updates and this one into the base
         kj[LAZY - 1] = k;
         dj[LAZY - 1] = delta;
 #pragma unroll
@@ -964,14 +853,6 @@ extern "C" int gdn_layer_launch(const void* p, void* conv, const void* conv_w, c
 
 extern "C" int gdn_pack_launch(const void* S, void* Sq, void* cs, void* om, int B, void* stream) {
     gdn_pack_kernel<<<B * H, D, 0, (cudaStream_t)stream>>>((const float*)S, (state_t*)Sq, (float*)cs, (float*)om);
-    return (int)cudaGetLastError();
-}
-
-extern "C" int gdn_decode_lazy_launch(const void* qkv, const void* a, const void* b, const void* A_log, const void* dt,
-                                      void* Sq, void* cs, void* pk, void* pd, void* om, const void* pos, void* o, int B,
-                                      int phase, int as, int fmt, void* stream) {
-    LAUNCH(gdn_decode_lazy_kernel, B * H, D, (const u16*)qkv, (const u16*)a, (const u16*)b, (const float*)A_log,
-           (const float*)dt, (u16*)Sq, (float*)cs, (u16*)pk, (float*)pd, (float*)om, (const long long*)pos, (u16*)o, phase, as);
     return (int)cudaGetLastError();
 }
 

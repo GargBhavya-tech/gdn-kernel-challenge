@@ -39,10 +39,10 @@ class _State:
         dev = bb.embed.device
         self.key, self.graph, self.logits = (B, cap), None, None
         self.conv = {i: torch.zeros(B, 6144, 4, dtype=BF16, device=dev) for i in bb.gdn_layers}
-        if cap:                                  # recurrent states, see gdn_decode_lazy in gdn_kernels.cu
+        if cap:                                  # recurrent states, see gdn_layer in gdn_kernels.cu
             def z(*shape, dtype=torch.float32):
                 return {i: torch.zeros(B, 16, *shape, dtype=dtype, device=dev) for i in bb.gdn_layers}
-            self.sq, self.cs = z(128, 128, dtype=torch.float16 if G.STATE_BITS == 16 else torch.int8), z(128)
+            self.sq, self.cs = z(128, 128, dtype=torch.float16), z(128)
             self.pk, self.pd, self.om = z(LAZY, 128, dtype=BF16), z(LAZY, 128), z(LAZY)
         shape = (B, bb.kv, cap, bb.hd)
         self.k = {i: torch.zeros(shape, dtype=bb.mm, device=dev) for i in bb.attn_layers} if cap else {}

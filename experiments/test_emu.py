@@ -29,7 +29,7 @@ def bind(lib, name, types):
 
 K = {n: bind(lib, n, t) for n, t in dict(
     conv1d_prefill=_P * 4 + _I * 4, conv1d_decode=_P * 4 + _I * 3, gdn_prefill=_P * 8 + _I * 4, gdn_decode=_P * 7 + _I * 3,
-    gated_rmsnorm=_P * 4 + _I + _F + _I * 2, gdn_pack=_P * 4 + _I, gdn_decode_lazy=_P * 12 + _I * 4,
+    gated_rmsnorm=_P * 4 + _I + _F + _I * 2, gdn_pack=_P * 4 + _I,
     gdn_layer=_P * 13 + _I + _F + _I * 2).items()}
 
 
@@ -87,22 +87,16 @@ if __name__ == "__main__":
         _, S0 = R.gdn_prefill(*inp)
         mk = lambda: (torch.empty(B, H, D, D, dtype=FP), torch.empty(B, H, D), torch.zeros(B, H, M, D, dtype=BF),
                       torch.zeros(B, H, M, D), torch.empty(B, H, M))
-        sa, sb = mk(), mk()
-        for s in (sa, sb):
+        sb = mk()
+        for s in (sb,):
             K["gdn_pack"](S0, s[0], s[1], s[4], B)
-        ca = torch.randn(B, 6144, 4).to(BF)
-        cb, cr, Sr = ca.clone(), ca.clone(), S0.clone()
-        ya_all, yb_all, yr_all = [], [], []
+        cb = torch.randn(B, 6144, 4).to(BF)
+        cr, Sr = cb.clone(), S0.clone()
+        yb_all, yr_all = [], []
         for step in range(40):
             pos = torch.tensor([T0 + step])
             p = torch.randn(B, 8224).to(mm)
             pf = p.to(BF)
-            # separate kernels
-            qkv, o, ya = torch.empty(B, 6144, dtype=BF), torch.empty(B, 2048, dtype=BF), torch.empty(B, 2048, dtype=mm)
-            pp = p.data_ptr()
-            K["conv1d_decode"](p, ca, w, qkv, B, 2056, fmt)
-            K["gdn_decode_lazy"](qkv, pp + 8192 * 2, pp + 8208 * 2, A, dt, *sa, pos, o, B, 5, 8224, fmt)
-            K["gated_rmsnorm"](o, pp + 6144 * 2, nw, ya, B * 16, eps, 2056, fmt)
             # fused kernel
             yb = torch.empty(B, 2048, dtype=mm)
             K["gdn_layer"](p, cb, w, A, dt, *sb, pos, nw, yb, B, eps, 5, fmt)
@@ -110,30 +104,8 @@ if __name__ == "__main__":
             q1 = R.conv1d_decode(pf[:, :6144].contiguous(), cr, w)
             oo = R.gdn_decode(q1, pf[:, 8192:8208].contiguous(), pf[:, 8208:].contiguous(), A, dt, Sr)
             yr = R.gated_rmsnorm(oo.reshape(-1, D), pf[:, 6144:8192].reshape(-1, D), nw, eps).view(B, 2048)
-            ya_all.append(ya), yb_all.append(yb), yr_all.append(yr)
-        ya, yb, yr = (torch.stack(x).float() for x in (ya_all, yb_all, yr_all))
-        check(f"decode layer fmt {fmt}: fused vs separate", yb, ya, 1e-5)
+            yb_all.append(yb), yr_all.append(yr)
+        yb, yr = (torch.stack(x).float() for x in (yb_all, yr_all))
         check(f"decode layer fmt {fmt}: conv state", cb, cr, 0)
         check(f"decode layer fmt {fmt}: fused vs reference", yb, yr, 1e-2)
-        check(f"decode layer fmt {fmt}: base state", sb[0], sa[0], 0)
 
-    # int8 base state: the fused layer against the reference
-    lib8 = emu.build("my_submission/gdn_kernels.cu", flags=("-DSTATE_BITS=8",))
-    pack8, layer8 = bind(lib8, "gdn_pack", _P * 4 + _I), bind(lib8, "gdn_layer", _P * 13 + _I + _F + _I * 2)
-    B, A, dt = 2, *params()
-    w, nw = (torch.randn(6144, 4) * .5).to(BF), torch.rand(D) + .5
-    inp = prefill_inputs(B, 60)[:3] + (A, dt)
-    _, S0 = R.gdn_prefill(*inp)
-    s8 = (torch.empty(B, H, D, D, dtype=torch.int8), torch.empty(B, H, D), torch.zeros(B, H, M, D, dtype=BF),
-          torch.zeros(B, H, M, D), torch.empty(B, H, M))
-    pack8(S0, s8[0], s8[1], s8[4], B)
-    cb = torch.randn(B, 6144, 4).to(BF)
-    cr, Sr, ys, yr = cb.clone(), S0.clone(), [], []
-    for step in range(60):
-        p = torch.randn(B, 8224).to(BF)
-        y = torch.empty(B, 2048, dtype=BF)
-        layer8(p, cb, w, A, dt, *s8, torch.tensor([60 + step]), nw, y, B, 1e-6, 2, 0)
-        q1 = R.conv1d_decode(p[:, :6144].contiguous(), cr, w)
-        oo = R.gdn_decode(q1, p[:, 8192:8208].contiguous(), p[:, 8208:].contiguous(), A, dt, Sr)
-        ys.append(y), yr.append(R.gated_rmsnorm(oo.reshape(-1, D), p[:, 6144:8192].reshape(-1, D), nw, 1e-6).view(B, 2048))
-    check("decode layer, int8 state: vs reference", torch.stack(ys).float(), torch.stack(yr).float(), 2e-2)
