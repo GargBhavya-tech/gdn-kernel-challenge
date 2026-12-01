@@ -3,12 +3,35 @@
 Written 1 December 2026, after the Colab GPU limit was reached. Two kinds of evidence appear below and are kept apart:
 **measured on a GPU** (Colab T4) and **checked on this PC's CPU only** (accuracy or correctness, never speed).
 
+## 0. Kaggle run (later on 1 December, Tesla T4, torch 2.11) - the newest GPU results
+
+| End to end | `main`, run 1 / 2 | fused decode layer (`gpu-pending`), run 1 / 2 |
+|---|---|---|
+| Prefill 1x4096 | 7.63x / 7.54x | 7.52x / 7.51x |
+| Prefill 8x512 | 7.75x / 7.76x | 7.77x / 7.78x |
+| Decode batch 1 | 7.49x / 7.37x (5.55 / 5.54 ms) | 7.39x / 7.35x (**5.43 / 5.43 ms**) |
+| Decode batch 32 | 7.94x / 7.93x (12.40 / 12.43 ms) | 8.02x / 8.01x (**12.30 / 12.29 ms**) |
+| Overall | 7.70x / 7.65x | 7.67x / 7.66x |
+
+Kernels (`main`): conv1d_prefill 25.09x, conv1d_decode 6.18x, gdn_prefill 7.12x, gdn_decode 5.27x, gated_rmsnorm 7.94x; all correct.
+
+Batch-1 accuracy of `main` (int8, 7,680 positions): **99.14%** in fp16 mode, **99.02% in forced bf16** (was 98.59% before the
+fp16-logits fix); worst case 98.70% (one-token prompts, forced bf16). Development set 99.77%.
+
+- **fp16-logits fix confirmed on a GPU** (bf16 emulated). Native bf16 hardware is still untested.
+- **Fused decode layer:** compiles, correct (99.56% fp16 and 99.69% bf16 on the odd shapes, history independent), 1-2% faster per
+  decode step, no visible change overall. Not merged.
+- **Audit "memory released" failed** by 8,519,680 bytes. That is exactly PyTorch's default cuBLAS workspace (:4096:2:16:8 =
+  8,320 KiB), so most likely PyTorch's own buffer on this torch version, not a leak. Not proven; `main` was not audited here.
+- **Tensor-core prefill skipped itself:** a T4 has no bf16 tensor cores.
+- Overall is 7.7x here against 8.00x on Colab: another machine, and a different PyTorch. Quote the GPU with any number.
+
 ## 1. Summary
 
 - **Submission-ready version: branch `main`**, folder `my_submission/`. **8.00x end to end on a T4** (two runs), all five kernels
   correct, all six PDFs match the code. It is checked out now.
 - **New work: branch `gpu-pending`.** A fused decode layer, a tensor-core prefill and an int8 state. All pass tests on a CPU
-  emulator. **None has run on a GPU**, so none is in the submission.
+  emulator. Only the fused layer has since run on a GPU (section 0); none is in the submission.
 - **The bf16 accuracy problem has a likely fix.** On CPU, int8 in bf16 mode went from 98.89% to 99.41% top-1 (limit 98%).
 - **Still the biggest risk:** native bf16 hardware has never been tested.
 
@@ -115,7 +138,7 @@ memory than it should and has no prefetching yet. It is wired into nothing until
 
 ## 8. Not done
 
-- No GPU run of anything new: Colab refused (usage limits) on every attempt, and Kaggle's code never arrived.
+- The tensor-core prefill has not run on any GPU (it needs sm_80 or newer); Kaggle offers only T4s.
 - Kernel timings inside the five kernel PDFs are from the earlier T4 runs.
 - No presentation slides, megakernel, autotuner or custom attention kernel.
 - Native bf16 is untested; the CPU result above is strong evidence, not proof.
