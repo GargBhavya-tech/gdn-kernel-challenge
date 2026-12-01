@@ -133,3 +133,18 @@ static void mma_bf16(float* C, const unsigned* A, const unsigned* B) {
         C[i] += s;
     }
 }
+
+// C += A B, A 16x8 and B 8x8 in fp16, C 16x8 in fp32 (mma.sync.aligned.m16n8k8)
+static void mma_f16k8(float* C, unsigned a0, unsigned a1, unsigned b0) {
+    const int t = emu_cur, ph = emu_phase[t]++ & 1, w0 = t & ~31, l = t & 31;
+    emu_buf[ph][t].w[0] = a0, emu_buf[ph][t].w[1] = a1, emu_buf[ph][t].w[2] = b0;
+    emu_yield();
+    auto half = [](unsigned x, int h) { return _cvtsh_ss((unsigned short)(h ? x >> 16 : x)); };
+    for (int i = 0; i < 4; ++i) {
+        const int m = l / 4 + (i >= 2 ? 8 : 0), n = (l % 4) * 2 + (i & 1);
+        float s = 0.f;
+        for (int k = 0; k < 8; ++k)
+            s += half(emu_buf[ph][w0 + (m % 8) * 4 + k / 2].w[m >= 8], k & 1) * half(emu_buf[ph][w0 + n * 4 + k / 2].w[2], k & 1);
+        C[i] += s;
+    }
+}

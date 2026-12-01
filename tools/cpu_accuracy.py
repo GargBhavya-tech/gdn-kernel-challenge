@@ -29,6 +29,7 @@ PATH = model_path()
 d = load_dims(PATH)
 PRE = "model.language_model."
 CH = 8192
+STATS = {}
 
 
 class Weights:
@@ -50,7 +51,8 @@ def q8(w, g=64, bits=8):
 
 
 class Variant:
-    def __init__(self, name, mm=BF, logits=None, noise=0.0, quant=None, gdn=None):
+    def __init__(self, name, mm=BF, logits=None, noise=0.0, quant=None, gdn=None, a8=False, stats=False):
+        self.a8, self.stats = a8, stats
         self.name, self.mm, self.logits, self.noise, self.quant, self.gdn = name, mm, logits or mm, noise, quant, gdn
         self.agree, self.kl = [], []
 
@@ -58,10 +60,20 @@ class Variant:
         return y * (1 + self.noise * torch.randn_like(y)) if self.noise else y
 
     def lin(self, x, w):
-        y = x.float() @ (self.quant(w) if self.quant else w.float()).T
+        xf = x.float()
+        if self.a8:                              # dynamic int8 activations, one scale per token
+            sc = (xf.abs().amax(-1, keepdim=True) / 127).clamp(min=1e-30)
+            xf = (xf / sc).round() * sc
+        y = xf @ (self.quant(w) if self.quant else w.float()).T
         return self.jitter(y).to(self.mm).to(BF)
 
     def recur(self, *a):
+        if self.stats:
+            g = R.prepare(*a)[3]                                            # [B, T, H]
+            T = g.shape[1]
+            for n in (128, 256, 384, 512):
+                if n < T:
+                    STATS.setdefault(n, []).append(g[:, T - n:].sum(1).flatten())
         if self.gdn:
             o = self.gdn(*a)
         else:
@@ -147,23 +159,31 @@ def run(variants, tok, first=0):
 
 
 # ------------------------------------------------------------------------------------------------ deferred decode
-def lazy(M, fmt, rank_q=0, rank_k=0):
+def lazy(M, fmt, rank_q=0, rank_k=0, keep=0.0):
     """gdn_decode_lazy with fold period M and a column-scaled base in fp16 (fmt 16) or intN (fmt 8, 6, 4); fmt 32: fp32.
     Starts from S = 0; all heads and sequences fold in step. rank_q, rank_k: read the base only through a fixed basis of that
     rank per head (PCA of q or k over the first half of the rows), a simple form of the published sketch / low-rank reads."""
     def enc(n):
         mx = n.abs().amax(-2).clamp(min=1e-30)
         x = n / mx[..., None, :]
+        hi = x.half().float() if keep else None
         if fmt == 16:
             x = x.half().float()
         else:
             lv = 2 ** (fmt - 1) - 1
             x = (x * lv).round() / lv
+        if keep:                                                            # the longest-memory heads stay in fp16
+            x = torch.where(long_heads[0][None, :, None, None], hi, x)
         return x, mx
+    long_heads = [None]
 
     def f(qkv, a, b, A, dt):
         q, k, v, g, be = R.prepare(qkv, a, b, A, dt)
         B, T, H, D = q.shape
+        if keep:
+            m = torch.zeros(H, dtype=torch.bool)
+            m[g.mean((0, 1)).argsort(descending=True)[:int(round(keep * H))]] = True
+            long_heads[0] = m
 
         def basis(x, r):
             y = x[:B // 2].transpose(0, 2).reshape(H, -1, D)
@@ -221,6 +241,24 @@ if __name__ == "__main__":
               Variant("int8 bf16, fp16 logits", noise=e, quant=g64, logits=FP),
               Variant("int8 bf16, fp32 logits", noise=e, quant=g64, logits=torch.float32),
               Variant("int8 fp16, fp16 logits", mm=FP, noise=e, quant=g64)]
+    elif mode == "decay":
+        run([Variant("base", stats=True), Variant("copy")], tok)
+        for n, v in STATS.items():
+            v = torch.cat(v)
+            print(f"after {n} tokens: state left (median) {v.median().exp().item():.1e}; heads below 1e-3: "
+                  f"{(v < -6.9).float().mean().item():.3f}, below 1e-2: {(v < -4.6).float().mean().item():.3f}, "
+                  f"still above 0.5: {(v > -0.69).float().mean().item():.3f}  ({v.numel()} heads)")
+        sys.exit()
+    elif mode == "w8a8":
+        def row(w):
+            return q8(w, 0)
+        vs = [Variant("base"), Variant("fp16", mm=FP, noise=e), Variant("W8 g64, A16", mm=FP, noise=e, quant=g64),
+              Variant("W8 g64, A8", mm=FP, noise=e, quant=g64, a8=True), Variant("W8 per row, A8", mm=FP, noise=e, quant=row, a8=True),
+              Variant("W16, A8", mm=FP, noise=e, a8=True)]
+    elif mode == "mixed":
+        def mx(k):
+            return Variant(f"state int8, {k:.0%} of heads fp16", noise=e, logits=FP, gdn=lazy(9, 8, keep=k))
+        vs = [Variant("base"), Variant("state fp16", noise=e, logits=FP, gdn=lazy(9, 16)), mx(0.25), mx(0.5), mx(0.75)]
     elif mode == "lowrank":
         def lr(q, k):
             return Variant(f"read rank q {q or 128}, k {k or 128}", noise=e, logits=FP, gdn=lazy(9, 16, q, k))
