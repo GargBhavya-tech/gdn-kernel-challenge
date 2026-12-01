@@ -845,6 +845,62 @@ __global__ void gemv8_kernel(const uint4* __restrict__ w, const u16* __restrict_
         y[(size_t)b * O + tile * 32 + lane] = F ? __half_as_ushort(__float2half(acc[b])) : to_bf16(acc[b]);
 }
 
+// The same for few outputs: the four warps of a block share 32 outputs and take a quarter of the inputs each, so that four
+// times as many warps work and x reaches shared memory four times faster. I / 64 must be a multiple of 8.
+template <int F, int NB>
+__global__ void gemv8_split_kernel(const uint4* __restrict__ w, const u16* __restrict__ s, const u16* __restrict__ x,
+                             u16* __restrict__ y, int I, int O) {
+    extern __shared__ float xs[];
+    __shared__ float sum[4][32 * NB];
+    const int lane = threadIdx.x & 31;
+    const int tile = blockIdx.x, seg = threadIdx.x / 32, G4 = I / 256;
+    for (int i = threadIdx.x; i < I; i += blockDim.x)
+#pragma unroll
+        for (int b = 0; b < NB; ++b) xs[b * I + i] = F ? half_bits(x[b * I + i]) : bf_lo(x[b * I + i]);
+    __syncthreads();
+    const uint4* wp = w + (size_t)tile * (I / 16) * 32 + lane;
+    const u16* sp = s + (size_t)tile * (I / 64) * 32 + lane;
+    float acc[NB];
+#pragma unroll
+    for (int b = 0; b < NB; ++b) acc[b] = 0.f;
+    for (int g = seg * G4; g < (seg + 1) * G4; g += 2) {
+        uint4 p[8];
+        float sc[2];
+#pragma unroll
+        for (int k = 0; k < 8; ++k) p[k] = wp[(g * 4 + k) * 32];
+#pragma unroll
+        for (int k = 0; k < 2; ++k) sc[k] = bf_lo(sp[(g + k) * 32]);
+#pragma unroll
+        for (int k = 0; k < 2; ++k) {
+            float a[NB];
+#pragma unroll
+            for (int b = 0; b < NB; ++b) a[b] = 0.f;
+#pragma unroll
+            for (int m = 0; m < 16; ++m) {
+                const uint4 q4 = p[k * 4 + m / 4];
+                const u32 z = m % 4 == 0 ? q4.x : m % 4 == 1 ? q4.y : m % 4 == 2 ? q4.z : q4.w;
+#pragma unroll
+                for (int c = 0; c < 4; ++c) {
+                    const float q = (float)(signed char)(z >> (8 * c));
+#pragma unroll
+                    for (int b = 0; b < NB; ++b) a[b] += q * xs[b * I + (g + k) * 64 + m * 4 + c];
+                }
+            }
+#pragma unroll
+            for (int b = 0; b < NB; ++b) acc[b] += sc[k] * a[b];
+        }
+    }
+#pragma unroll
+    for (int b = 0; b < NB; ++b) sum[seg][b * 32 + lane] = acc[b];
+    __syncthreads();
+    if (seg) return;
+#pragma unroll
+    for (int b = 0; b < NB; ++b) {
+        const float v = sum[0][b * 32 + lane] + sum[1][b * 32 + lane] + sum[2][b * 32 + lane] + sum[3][b * 32 + lane];
+        y[(size_t)b * O + tile * 32 + lane] = F ? __half_as_ushort(__float2half(v)) : to_bf16(v);
+    }
+}
+
 // ------------------------------------------------------------------------------------------------ launchers
 #define LAUNCH(kernel, grid, block, ...)                                                   \
     do {                                                                                   \
@@ -936,6 +992,15 @@ extern "C" int attn_gate_launch(const void* p, const void* out, void* y, int row
 }
 
 extern "C" int gemv8_launch(const void* w, const void* s, const void* x, void* y, int I, int O, int B, int fmt, void* stream) {
+    if (O < 4096 && I % 512 == 0) {
+        const size_t shs = (size_t)B * I * sizeof(float);
+#define GEMV8S(F, NB)                                                                                                          gemv8_split_kernel<F, NB><<<O / 32, 128, shs, (cudaStream_t)stream>>>((const uint4*)w, (const u16*)s, (const u16*)x,                                                                           (u16*)y, I, O)
+        if (B == 1) { if (fmt) GEMV8S(1, 1); else GEMV8S(0, 1); }
+        else if (B == 2) { if (fmt) GEMV8S(1, 2); else GEMV8S(0, 2); }
+        else return (int)cudaErrorInvalidValue;
+#undef GEMV8S
+        return (int)cudaGetLastError();
+    }
     const int warps = O >= 4096 ? 4 : 1;         // per block; few outputs: one-warp blocks, so more SMs take part
     const int blocks = (O / 32 + warps - 1) / warps;
     const size_t sh = (size_t)B * I * sizeof(float);

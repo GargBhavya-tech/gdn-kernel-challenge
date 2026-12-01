@@ -7,15 +7,14 @@
 // Pass 1 (one warp per head and chunk) computes every coefficient; its Gram matrices also run on tensor cores. Pass 2: one
 // warp owns 16 value columns of one head for the whole sequence and keeps S^T in fp32 as 16 accumulators of 16 x 8. An
 // accumulator pair is exactly one 16 x 16 A operand after rounding to bf16, so reading S needs no data movement.
-#if defined(__CUDA_ARCH__) && __CUDA_ARCH__ >= 800
-#ifndef EMU_H_MMA
 #ifdef __CUDACC__
 __device__ __forceinline__ void mma_bf16(float* C, const u32* A, const u32* B) {
+#if defined(__CUDA_ARCH__) && __CUDA_ARCH__ >= 800
     asm volatile("mma.sync.aligned.m16n8k16.row.col.f32.bf16.bf16.f32 {%0,%1,%2,%3}, {%4,%5,%6,%7}, {%8,%9}, {%10,%11,%12,%13};\n"
                  : "=f"(C[0]), "=f"(C[1]), "=f"(C[2]), "=f"(C[3])
                  : "r"(A[0]), "r"(A[1]), "r"(A[2]), "r"(A[3]), "r"(B[0]), "r"(B[1]), "f"(C[0]), "f"(C[1]), "f"(C[2]), "f"(C[3]));
-}
 #endif
+}
 #endif
 
 constexpr int TC = 16;                        // tokens per chunk
@@ -233,7 +232,6 @@ __global__ void gdn_tc_prefill_kernel(const u16* __restrict__ qkv, const float* 
 #pragma unroll
         for (int i = 0; i < 4; ++i) so[(n * 8 + tid * 2 + (i & 1)) * D + col0 + g + (i >> 1) * 8] = S[n][i];
 }
-#endif
 
 // sc, mat, kt: scratch of B * H * ceil(T/16) chunks with TC_SC floats, TC_MAT bf16 and TC_KT bf16 each
 extern "C" int gdn_prefill_tc_launch(const void* qkv, const void* a, const void* b, const void* A_log, const void* dt,
