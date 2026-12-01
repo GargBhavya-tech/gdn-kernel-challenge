@@ -3,6 +3,17 @@
 Written 1 December 2026, after the Colab GPU limit was reached. Two kinds of evidence appear below and are kept apart:
 **measured on a GPU** (Colab T4) and **checked on this PC's CPU only** (accuracy or correctness, never speed).
 
+## 0b. Stress test of the final version (`tools/robust.py`, Kaggle T4)
+
+- **No leak:** 5 backbones created and deleted keep 17,039,360 bytes every time, with no growth; plain PyTorch keeps exactly the
+  same 2 x 8,519,680 bytes after one fp16 matmul and one CUDA graph, without any of our code. The audit's "memory released"
+  failure is therefore PyTorch's own cuBLAS workspace. One backbone over 120 batches of random shape: 2220.62-2220.63 MiB throughout.
+- **Largest allowed case** 64 x 4096 + 256: finite, 10.08 GiB peak with the base model loaded.
+- **Sizes outside the published scenarios:** prefill 4.8x to 8.0x (4.8-5.5x for prompts of 1-100 tokens), decode 6.4x to 10.4x
+  (6.4-7.0x at batch 3-16, 9.1-10.4x at batch 1-2, 9.4x at batch 32 after 1000 tokens, 7.5x at batch 64).
+- **Rules scan:** no global settings, caching of results, patching, file access or evaluation data in `my_submission/`; the
+  handout files are unchanged since the first commit.
+
 ## 0a. Newest result: `main` after the second idea list (Kaggle T4)
 
 **End to end 8.21x and 8.18x** (two runs; was 7.70x / 7.65x): prefill 7.61x and 7.75x, decode batch 1 **9.43x (4.21 ms, was 5.55)**,
