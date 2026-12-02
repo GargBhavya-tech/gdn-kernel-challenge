@@ -43,6 +43,16 @@ Memory stress test with the final setting (batch >= 2): bytes kept after deletin
 plain PyTorch; 2220.6 MiB held after 20..120 random batches (no growth); 64x4096+256 peaks at 10.37 GiB. Prefill off the
 published scenarios: 2x2048 8.08x, 3x333 8.18x, 4x512 7.51x, 16x256 8.08x, 64x33 9.17x (one sequence unchanged).
 
+## 0h. Chunked attention for long prompts: adopted from 2048 tokens (`tools/bench_attn*.py`, `tools/ab_attn.py`, Kaggle T4)
+
+`causal_attention` in `gdn_backbone.py` (fp16 path only; GPUs with native bf16 keep PyTorch's kernel): query chunks of 256
+tokens, each multiplied with the keys up to its end only (cuBLAS fp16), the 4 heads sharing a key head as one matmul,
+softmax with fp32 accumulation. Exact in fp32 against SDPA on CPU; fp16 error 4.4e-4 against SDPA's 2.5e-4.
+Stand-alone per layer: 1x4096 6.6 against 15.5 ms, 2x2048 3.4 against 4.2, 16x4096 101 against 138; slower at 512-1000.
+Whole-model prefill, interleaved A/B in one process: 1x4096 +2.9%, 1x2048 +1.8%, 2x2048 +1.3%, 1024 and below +-0.
+So it is used from T >= 2048. Full checks with it on (from 512): all pass, no leak (17,039,360 bytes, flat), peak 10.37 GiB,
+end to end 8.52x on a GPU that ran about 20% slower than earlier sessions (baseline 3230 against 2672 ms at 1x4096).
+
 ## 0g. Profile, and weights stored transposed: adopted (`tools/profile_e2e.py`, `tools/bench_mm32.py`, Kaggle T4)
 
 Profile (GPU kernel time per call): decode B=32 is 76% matmuls (11.2 ms), 23% our kernels; prefill 1x4096 is 46% matmuls,
