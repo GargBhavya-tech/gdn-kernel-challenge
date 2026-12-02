@@ -3,6 +3,42 @@
 Written 1 December 2026, after the Colab GPU limit was reached. Two kinds of evidence appear below and are kept apart:
 **measured on a GPU** (Colab T4) and **checked on this PC's CPU only** (accuracy or correctness, never speed).
 
+## 0c. fp16 tensor-core gdn_prefill on the T4 (`gpu-pending`, `tools/bench_tc16.py`, Kaggle T4, 2 December)
+
+Chunks of 16 tokens, `mma.sync m16n8k8` in fp16 (sm_75 has no bf16 tensor cores). Correct everywhere: all CHECK and BENCH
+shapes and all 18 real layers, o error 5e-4 to 1.3e-3 and S error 1e-4 to 4e-4 (limit 1.5e-2). Not yet in `main`.
+
+| shape (B, T) | submitted | fp16 tensor-core | change |
+|---|---|---|---|
+| (1, 512) | 0.317 ms (8.20x) | 0.333 ms (7.83x) | 5% slower |
+| (1, 4096) | 2.630 ms (7.34x) | 2.691 ms (7.03x) | 2% slower |
+| (1, 16384) | 10.576 ms (7.65x) | 10.692 ms (7.49x) | 1% slower |
+| (4, 2048) | 4.497 ms (8.04x) | 3.988 ms (8.93x) | **11% faster** |
+| (8, 512) | 2.269 ms (7.99x) | 1.917 ms (9.36x) | **16% faster** |
+
+Reading: with one sequence only 16 heads exist, and the serial walk over chunks dominates either way. With several
+sequences the tensor cores pay off. A rule "tensor cores when B >= 4" (a batch-size rule like int8 at B <= 2, not input
+detection) would raise the gdn_prefill kernel geomean by about 4% and cut the GDN part of 8x512 prefill by 16%.
+**Wired in (2 December, Kaggle T4):** `gdn_lib.gdn_prefill_any` picks the tensor-core kernel for batches of 2 or more on
+sm_75+ (solution slot and backbone). `tools/bench_threshold.py` (both kernels, same harness, all correct):
+
+| B x T | 4-token | tensor-core | |
+|---|---|---|---|
+| 2 x 512 | 1.391 ms | 0.787 ms | +77% |
+| 3 x 512 | 1.407 | 1.060 | +33% |
+| 2 x 2048 | 3.280 | 2.350 | +40% |
+| 3 x 2048 | 4.651 | 3.163 | +47% |
+| 2 x 4096 | 6.608 | 4.391 | +50% |
+| 5 x 777 | 2.932 | 2.228 | +32% |
+
+So the threshold is 2. (One sequence stays on the 4-token kernel: the dedicated benchmark had it 1-5% faster there.)
+
+`evaluate.py` with the kernel at B >= 4 (same run): **end to end 8.40x** (was 8.21x / 8.18x); prefill 1x4096 7.54x, 8x512
+**8.27x** (was 7.75x); decode b1 9.86x, b32 8.09x. Kernels: 25.08x, 6.31x, gdn_prefill **7.35x** (was 7.19x), 5.28x, 7.95x.
+Correctness: dev set top-1 99.77% (KL 6.7e-4); batch 1 99.23% (bf16) and 99.26% (fp16); all odd shapes pass; history
+independence exact. The audit's "memory released" line shows the same 8,519,680 bytes as before, which is PyTorch's cuBLAS
+workspace (section 0b).
+
 ## 0b. Stress test of the final version (`tools/robust.py`, Kaggle T4)
 
 - **No leak:** 5 backbones created and deleted keep 17,039,360 bytes every time, with no growth; plain PyTorch keeps exactly the

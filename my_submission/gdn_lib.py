@@ -33,3 +33,25 @@ attn_qkv = _bind("attn_qkv", _P * 9 + _I * 3 + _F + _I)
 attn_gate = _bind("attn_gate", _P * 3 + _I * 6)
 gemv8 = _bind("gemv8", _P * 4 + _I * 4)
 swiglu = _bind("swiglu", _P * 2 + _I * 2)
+_prefill_tc16 = _bind("gdn_prefill_tc16", _P * 10 + _I * 4)
+
+# The tensor-core prefill (fp16 mma m16n8k8, sm_75 and newer) wins once several sequences give enough heads to fill the GPU;
+# with one sequence the serial walk over chunks dominates and the 4-token kernel is a little faster (measured on a T4).
+TC16_MIN_B = 2
+_TC16_OK = torch.cuda.is_available() and torch.cuda.get_device_capability() >= (7, 5)
+NCOEF = 36                       # floats per (sequence, head, 4-token chunk) of the 4-token kernel's scratch
+_TC16_BYTES = 52 * 4 + (512 + 2048) * 2   # per (sequence, head, 16-token chunk): scalars, two 16x16 matrices, k transposed
+
+
+def gdn_prefill_any(qkv, a, b, A_log, dt, o, S, B, T, a_stride, fmt):
+    """Runs the chunked recurrence with whichever kernel suits the batch size; arguments are device pointers. Scratch is
+    allocated here and freed on return."""
+    dev = torch.cuda.current_device()
+    if _TC16_OK and B >= TC16_MIN_B:
+        n = B * 16 * ((T + 15) // 16)
+        sc = torch.empty(n * _TC16_BYTES, dtype=torch.uint8, device=dev)
+        p = sc.data_ptr()
+        _prefill_tc16(qkv, a, b, A_log, dt, p, p + n * 208, p + n * 1232, o, S, B, T, a_stride, fmt)
+    else:
+        coef = torch.empty(B * 16 * ((T + 3) // 4) * NCOEF, dtype=torch.float32, device=dev)
+        gdn_prefill(qkv, a, b, A_log, dt, coef.data_ptr(), o, S, B, T, a_stride, fmt)
