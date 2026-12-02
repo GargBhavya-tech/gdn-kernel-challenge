@@ -14,6 +14,8 @@ STRIDE4 = GDN_OUT // 4
 Z_OFF, A_OFF, B_OFF = 6144 * 2, 8192 * 2, 8208 * 2       # byte offsets inside a fused row
 LAZY = 9                                 # pending state updates per layer (LAZY in gdn_kernels.cu)
 Q8_MAX_B = 4                             # decode batches up to this size use the int8 weights (see gemv8)
+TC8_MAX_B = 16                           # up to this batch, the int8 weights on tensor cores (gemm8tc) for every matmul
+TC8_HEAD_MAX_B = 32                      # and up to this one for the LM head (T4: 1.28 against 2.10 ms at batch 32)
 BUCKET = 64                            # cache length granularity
 ROPE_LEN = 8192
 MAX_PREFILL_TOKENS = 65536               # larger prefills run in batch slices (sequences are independent) to bound memory
@@ -116,6 +118,9 @@ class Backbone:
             self.layers.append(L)
         self.q8 = {id(w): _quantize(w.t().contiguous()) for L in self.layers for w in (L["proj"], L["out"], L["mlp"], L["down"])}
         self.q8[id(self.embed)] = _quantize(self.embed.t().contiguous())          # for the LM head
+        dev0 = self.embed.device                 # gemm8tc scratch: fp32 partial sums and counters, left zero by every call
+        self.g8ws = torch.zeros(64 * 8224, dtype=torch.float32, device=dev0)
+        self.g8cnt = torch.zeros(1024, dtype=torch.int32, device=dev0)
         final = norm("norm.weight")
         # every sublayer output is added and immediately normalized for the next sublayer
         self.next_norm = [L["in_norm"] for L in self.layers[1:]] + [final]
@@ -130,10 +135,16 @@ class Backbone:
     # ------------------------------------------------------------------ building blocks
     def _linear(self, x, w):
         """x [.., I] @ w, w stored [I, O]. Decode inputs are [B, I]: small batches use the int8 copy of w."""
-        if x.dim() != 2 or x.shape[0] > Q8_MAX_B:
+        B = x.shape[0] if x.dim() == 2 else 1 << 30
+        tc = B <= TC8_MAX_B or (w is self.embed and B <= TC8_HEAD_MAX_B)
+        if B > Q8_MAX_B and not tc:
             return x @ w
         q, s = self.q8[id(w)]
         y = torch.empty(x.shape[0], w.shape[1], dtype=x.dtype, device=x.device)
+        if B > Q8_MAX_B:
+            G.gemm8tc(q.data_ptr(), s.data_ptr(), x.data_ptr(), y.data_ptr(), self.g8ws.data_ptr(), self.g8cnt.data_ptr(),
+                      x.shape[1], w.shape[1], B, int(x.dtype == torch.float16))
+            return y
         G.gemv8(q.data_ptr(), s.data_ptr(), x.data_ptr(), y.data_ptr(), x.shape[1], w.shape[1], x.shape[0], int(x.dtype == torch.float16))
         return y
 

@@ -6,9 +6,9 @@ from test_emu import BF, FP, _I, _P, bind, check, emu
 src = open("my_submission/gdn_backbone.py").read()
 ns = {"torch": torch, "BF16": torch.bfloat16}
 exec(src[src.index("def _quantize"):src.index("class _State")].split("\nATTN_CHUNK")[0], ns)
-g = bind(emu.build("my_submission/gdn_kernels.cu", "experiments/gemm8tc.cu"), "gemm8tc", _P * 6 + _I * 4)
+g = bind(emu.build("my_submission/gdn_kernels.cu"), "gemm8tc", _P * 6 + _I * 4)
 ws, cnt = torch.zeros(64 * 8224), torch.zeros(8192, dtype=torch.int32)
-for O, I, B, fmt in ((64, 128, 5, 1), (96, 1024, 9, 1), (1024, 2048, 32, 1), (160, 3584, 3, 0), (7680, 256, 17, 1), (64, 256, 64, 0)):
+for O, I, B, fmt in ((64, 128, 5, 1), (96, 1024, 9, 1), (1024, 2048, 32, 1), (160, 3584, 3, 0), (20480, 256, 17, 1), (64, 256, 64, 0)):
     mm = FP if fmt else BF
     w, x = (torch.randn(O, I) * .05).half(), torch.randn(B, I).to(BF).to(mm)
     q, s = ns["_quantize"](w)
