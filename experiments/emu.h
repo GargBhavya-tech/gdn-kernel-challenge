@@ -28,6 +28,9 @@ struct float4 { float x, y, z, w; };
 static uint4 make_uint4(unsigned a, unsigned b, unsigned c, unsigned d) { return {a, b, c, d}; }
 static float4 make_float4(float a, float b, float c, float d) { return {a, b, c, d}; }
 struct dim3 { unsigned x, y, z; dim3(unsigned a = 1, unsigned b = 1, unsigned c = 1) : x(a), y(b), z(c) {} };
+// blocks run one after another and threads are fibers on one OS thread: atomics are plain read-modify-writes
+template <class T> static T atomicAdd(T* p, T v) { T o = *p; *p = o + v; return o; }
+static void __threadfence() {}
 struct idx3 { int x, y, z; };
 static idx3 threadIdx, blockIdx, blockDim;
 using std::max;
