@@ -20,7 +20,7 @@ __device__ __forceinline__ u32 packh(float a, float b) { return (u32)f2h(a) | ((
 __device__ __forceinline__ u32 bf2h(u32 x) { return packh(bf_lo(x), bf_hi(x)); }   // two bf16 -> two fp16
 #ifdef __CUDACC__
 __device__ __forceinline__ void mma_k8(float* C, u32 a0, u32 a1, u32 b0) {
-    asm volatile("mma.sync.aligned.m16n8k8.row.col.f32.f16.f16.f32 {%0,%1,%2,%3}, {%4,%5}, {%6}, {%7,%8,%9,%10};\n"
+    asm volatile("mma.sync.aligned.m16n8k8.row.col.f32.f16.f16.f32 {%0,%1,%2,%3}, {%4,%5}, {%6}, {%7,%8,%9,%10};"
                  : "=f"(C[0]), "=f"(C[1]), "=f"(C[2]), "=f"(C[3])
                  : "r"(a0), "r"(a1), "r"(b0), "f"(C[0]), "f"(C[1]), "f"(C[2]), "f"(C[3]));
 }
