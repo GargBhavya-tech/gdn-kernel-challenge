@@ -43,6 +43,27 @@ Memory stress test with the final setting (batch >= 2): bytes kept after deletin
 plain PyTorch; 2220.6 MiB held after 20..120 random batches (no growth); 64x4096+256 peaks at 10.37 GiB. Prefill off the
 published scenarios: 2x2048 8.08x, 3x333 8.18x, 4x512 7.51x, 16x256 8.08x, 64x33 9.17x (one sequence unchanged).
 
+## 0g. Profile, and weights stored transposed: adopted (`tools/profile_e2e.py`, `tools/bench_mm32.py`, Kaggle T4)
+
+Profile (GPU kernel time per call): decode B=32 is 76% matmuls (11.2 ms), 23% our kernels; prefill 1x4096 is 46% matmuls,
+33% our kernels (gdn_prefill 59 ms), 20% attention (PyTorch's memory-efficient kernel, 57 ms for 6 layers, about 4 TFLOP/s);
+prefill 8x512 is 62% matmuls. At B=32 cuBLAS reached only 80-170 GB/s on the layer matrices. With the same weights stored
+transposed ([I, O], `x @ w`) it picks other kernels: all matmuls of a B=32 step 11.08 -> 9.14 ms, B=64 12.04 -> 9.70 ms.
+The backbone now stores every weight that way (no extra memory; the embedding lookup reads the transposed table).
+
+| | before (8.40x run) | quick run | full run |
+|---|---|---|---|
+| **end to end** | 8.40x | **8.69x** | **8.53x** |
+| prefill 1x4096 | 7.54x | 7.97x | 7.62x |
+| prefill 8x512 | 8.27x | 8.61x | 8.31x |
+| decode b1 | 9.86x | 9.36x | 9.48x |
+| decode b32 | 8.09x (12.45 ms) | 8.87x (10.99 ms) | 8.84x (10.97 ms) |
+
+Kernels unchanged (25.10, 6.47, 7.38, 5.28, 7.92). Correctness: dev set 99.71% (KL 7.2e-4); batch 1 99.23% (bf16) and
+99.09% (fp16); odd shapes pass; history exact. `robust.py`: 17,039,360 bytes kept (as plain PyTorch), flat over 120
+batches, peak 10.37 GiB; decode B=32 after 1000 steps 10.51x (was 9.36x), B=64 8.38x (was 7.45x).
+Next lever seen in the profile: attention in long prefills (57 ms of 352 ms at 1x4096).
+
 ## 0f. Sequence-parallel prefill for one long sequence (idea 1): rejected on paper
 
 Splitting one sequence into pieces needs, per piece, its local final state *and* its 128x128 transition (as much work as
