@@ -878,6 +878,14 @@ extern "C" int gemv8_launch(const void* w, const void* s, const void* x, void* y
 #define GEMV8S(F, NB)                                                                                                          gemv8_split_kernel<F, NB><<<O / 32, 128, shs, (cudaStream_t)stream>>>((const uint4*)w, (const u16*)s, (const u16*)x,                                                                           (u16*)y, I, O)
         if (B == 1) { if (fmt) GEMV8S(1, 1); else GEMV8S(0, 1); }
         else if (B == 2) { if (fmt) GEMV8S(1, 2); else GEMV8S(0, 2); }
+        else if (B == 3) { if (fmt) GEMV8S(1, 3); else GEMV8S(0, 3); }
+        else if (B == 4) {                       // 4 x 3584 floats of x exceed the default 48 KB of shared memory
+            if (shs > 48 * 1024) {
+                cudaFuncSetAttribute(gemv8_split_kernel<1, 4>, cudaFuncAttributeMaxDynamicSharedMemorySize, (int)shs);
+                cudaFuncSetAttribute(gemv8_split_kernel<0, 4>, cudaFuncAttributeMaxDynamicSharedMemorySize, (int)shs);
+            }
+            if (fmt) GEMV8S(1, 4); else GEMV8S(0, 4);
+        }
         else return (int)cudaErrorInvalidValue;
 #undef GEMV8S
         return (int)cudaGetLastError();
@@ -890,6 +898,14 @@ extern "C" int gemv8_launch(const void* w, const void* s, const void* x, void* y
                                                                           (u16*)y, I, O)
     if (B == 1) { if (fmt) GEMV8(1, 1); else GEMV8(0, 1); }
     else if (B == 2) { if (fmt) GEMV8(1, 2); else GEMV8(0, 2); }
+    else if (B == 3) { if (fmt) GEMV8(1, 3); else GEMV8(0, 3); }
+    else if (B == 4) {
+        if (sh > 48 * 1024) {
+            cudaFuncSetAttribute(gemv8_kernel<1, 4>, cudaFuncAttributeMaxDynamicSharedMemorySize, (int)sh);
+            cudaFuncSetAttribute(gemv8_kernel<0, 4>, cudaFuncAttributeMaxDynamicSharedMemorySize, (int)sh);
+        }
+        if (fmt) GEMV8(1, 4); else GEMV8(0, 4);
+    }
     else return (int)cudaErrorInvalidValue;
 #undef GEMV8
     return (int)cudaGetLastError();

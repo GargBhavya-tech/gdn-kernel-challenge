@@ -43,6 +43,23 @@ Memory stress test with the final setting (batch >= 2): bytes kept after deletin
 plain PyTorch; 2220.6 MiB held after 20..120 random batches (no growth); 64x4096+256 peaks at 10.37 GiB. Prefill off the
 published scenarios: 2x2048 8.08x, 3x333 8.18x, 4x512 7.51x, 16x256 8.08x, 64x33 9.17x (one sequence unchanged).
 
+## 0e. int8 weights at decode batch 3 and 4 (idea C): adopted (`tools/bench_q8.py`, Kaggle T4)
+
+`gemv8` (both kernels) now also takes 3 and 4 rows; at 4 rows x 3584 inputs, x needs 56 KB of shared memory, so the launcher
+raises that kernel's limit (the T4 allows 64 KB). `Q8_MAX_B` in `gdn_backbone.py` went from 2 to 4. Emulator: exact layout,
+error 6e-3 as at batch 1-2.
+
+| decode step | fp16 (before) | int8 (now) |
+|---|---|---|
+| B = 3 | 7.57 ms | **4.96 ms** |
+| B = 4 | 7.69 ms | **5.59 ms** |
+| B = 2 / B = 5 | unchanged | unchanged |
+
+Accuracy on WikiText batches of 3 and 4 (1792 positions): top-1 99.50% (9 wrong), KL 9.6e-4; with fp16 there 99.89%. Same
+regime as batch 1 int8 (99.0-99.3%). The scored scenarios (batch 1 and 32) do not change. `tools/robust.py` afterwards:
+no leak (17,039,360 bytes kept, as plain PyTorch; flat over 120 batches), decode B=3 **9.38x** (was 6.30x), B=4 **8.56x**
+(was 6.53x), peak 10.37 GiB.
+
 ## 0d. gdn_decode with more blocks and wider loads (idea B): rejected (`tools/bench_decode.py`, Kaggle T4)
 
 Two variants in `experiments/gdn_decode_v.cu` (emulator-exact): a head split over 4 blocks of 32 columns with the key rows

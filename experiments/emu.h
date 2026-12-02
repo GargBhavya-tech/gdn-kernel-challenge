@@ -20,6 +20,9 @@
 typedef void* cudaStream_t;
 enum { cudaSuccess = 0, cudaErrorInvalidValue = 1 };
 static int cudaGetLastError() { return 0; }
+enum { cudaFuncAttributeMaxDynamicSharedMemorySize = 8 };
+static size_t emu_maxsh = 49152;                 // raised by cudaFuncSetAttribute (one value for all kernels), at most 64 KB
+template <class K> static int cudaFuncSetAttribute(K, int, int v) { if (v > 65536) return 1; if ((size_t)v > emu_maxsh) emu_maxsh = v; return 0; }
 struct uint4 { unsigned x, y, z, w; };
 struct float4 { float x, y, z, w; };
 static uint4 make_uint4(unsigned a, unsigned b, unsigned c, unsigned d) { return {a, b, c, d}; }
@@ -74,7 +77,7 @@ static void CALLBACK emu_proc(void* p) {
 static void emu_launch(dim3 grid, dim3 block, size_t sh, std::function<void()> f) {
     if (!emu_main) emu_main = IsThreadAFiber() ? GetCurrentFiber() : ConvertThreadToFiber(nullptr);
     emu_n = block.x;
-    if (emu_n > EMU_MAXT || sh > 49152) abort();
+    if (emu_n > EMU_MAXT || sh > emu_maxsh) abort();
     for (; emu_nf < emu_n; ++emu_nf) emu_fiber[emu_nf] = CreateFiberEx(65536, 1 << 20, 0, emu_proc, (void*)(intptr_t)emu_nf);
     emu_body = f;
     blockDim = {(int)block.x, 1, 1};
