@@ -9,9 +9,13 @@ __device__ __forceinline__ u32 packh(float a, float b) { return (u32)f2h(a) | ((
 __device__ __forceinline__ u32 bf2h(u32 x) { return packh(bf_lo(x), bf_hi(x)); }   // two bf16 -> two fp16
 #ifdef __CUDACC__
 __device__ __forceinline__ void mma_k8(float* C, u32 a0, u32 a1, u32 b0) {
+#if defined(__CUDA_ARCH__) && __CUDA_ARCH__ < 750
+    __trap();
+#else
     asm volatile("mma.sync.aligned.m16n8k8.row.col.f32.f16.f16.f32 {%0,%1,%2,%3}, {%4,%5}, {%6}, {%7,%8,%9,%10};"
                  : "=f"(C[0]), "=f"(C[1]), "=f"(C[2]), "=f"(C[3])
                  : "r"(a0), "r"(a1), "r"(b0), "f"(C[0]), "f"(C[1]), "f"(C[2]), "f"(C[3]));
+#endif
 }
 #else
 #define mma_k8 mma_f16k8
@@ -30,6 +34,7 @@ __device__ __forceinline__ void acc_to_a16(const float* c0, const float* c1, u32
     A[3] = packh(c1[2], c1[3]);
 }
 
+template <int F>
 __global__ void gdn_tc16_coef_kernel(const u16* __restrict__ qkv, const u16* __restrict__ a, const u16* __restrict__ b,
                                    const float* __restrict__ A_log, const float* __restrict__ dt, float* __restrict__ sc,
                                    u16* __restrict__ mat, u16* __restrict__ kt, int T, int nc, int total, int as) {
@@ -89,8 +94,8 @@ __global__ void gdn_tc16_coef_kernel(const u16* __restrict__ qkv, const u16* __r
         float gg = 0.f, be = 0.f;
         if (t < left) {
             const size_t j = ((size_t)bi * T + ch * TC16 + t) * as + h;
-            gg = -expf(A_log[h]) * softplus(bf_lo(a[j]) + dt[h]);
-            be = sigmoid(bf_lo(b[j]));
+            gg = -expf(A_log[h]) * softplus(load1<F>(a[j]) + dt[h]);
+            be = sigmoid(load1<F>(b[j]));
         }
         st[wp][2][t] = gg;
         st[wp][3][t] = be;
@@ -233,9 +238,9 @@ __global__ void gdn_tc16_prefill_kernel(const u16* __restrict__ qkv, const float
 
 // sc, mat, kt: scratch of B * H * ceil(T/16) chunks with TC16_SC floats, TC16_MAT bf16 and TC16_KT bf16 each
 extern "C" int gdn_prefill_tc16_launch(const void* qkv, const void* a, const void* b, const void* A_log, const void* dt,
-                                     void* sc, void* mat, void* kt, void* o, void* S, int B, int T, int as, void* stream) {
+                                     void* sc, void* mat, void* kt, void* o, void* S, int B, int T, int as, int fmt, void* stream) {
     const int nc = (T + 15) / 16, total = B * H * nc;
-    gdn_tc16_coef_kernel<<<(total + 3) / 4, 128, 0, (cudaStream_t)stream>>>(
+    LAUNCH(gdn_tc16_coef_kernel, (total + 3) / 4, 128,
         (const u16*)qkv, (const u16*)a, (const u16*)b, (const float*)A_log, (const float*)dt, (float*)sc, (u16*)mat, (u16*)kt,
         T, nc, total, as);
     gdn_tc16_prefill_kernel<<<B * H * (D / 16) / 2, 64, 0, (cudaStream_t)stream>>>(

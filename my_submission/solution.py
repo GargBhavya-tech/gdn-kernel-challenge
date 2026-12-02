@@ -5,7 +5,6 @@ import gdn_lib as G
 from gdn_backbone import Backbone  # noqa: F401  (part 2)
 
 H, D, K = 16, 128, 4
-NCOEF = 36                      # floats per (batch, head, 4-token chunk) of gdn_prefill scratch
 
 def conv1d_prefill(x, weight):
     """x [B,T,C] bf16, weight [C,K] bf16 -> (y [B,T,C] bf16, conv_state [B,C,K] bf16)."""
@@ -28,9 +27,8 @@ def gdn_prefill(qkv, a, b, A_log, dt_bias):
     B, T, _ = qkv.shape
     o = torch.empty(B, T, H, D, dtype=qkv.dtype, device=qkv.device)
     state = torch.empty(B, H, D, D, dtype=torch.float32, device=qkv.device)
-    coef = torch.empty(B * H * ((T + 3) // 4) * NCOEF, dtype=torch.float32, device=qkv.device)
-    G.gdn_prefill(qkv.data_ptr(), a.data_ptr(), b.data_ptr(), A_log.data_ptr(), dt_bias.data_ptr(), coef.data_ptr(),
-                 o.data_ptr(), state.data_ptr(), B, T, 16, 0)
+    G.gdn_prefill_any(qkv.data_ptr(), a.data_ptr(), b.data_ptr(), A_log.data_ptr(), dt_bias.data_ptr(), o.data_ptr(),
+                      state.data_ptr(), B, T, 16, 0)
     return o, state
 
 
