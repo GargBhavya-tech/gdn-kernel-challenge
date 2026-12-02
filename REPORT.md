@@ -43,13 +43,12 @@ Memory stress test with the final setting (batch >= 2): bytes kept after deletin
 plain PyTorch; 2220.6 MiB held after 20..120 random batches (no growth); 64x4096+256 peaks at 10.37 GiB. Prefill off the
 published scenarios: 2x2048 8.08x, 3x333 8.18x, 4x512 7.51x, 16x256 8.08x, 64x33 9.17x (one sequence unchanged).
 
-## 0i. int8-weight GEMM on fp16 tensor cores for decode batches (gemm8tc): wired in, GPU validation pending
+## 0i. int8-weight GEMM on fp16 tensor cores for decode batches 3-16 (gemm8tc): adopted, all checks pass on the T4
 
-`experiments/gemm8tc.cu` (now appended to `gdn_kernels.cu`): reuses the gemv8 int8 weights (no extra memory), permutes k
+`experiments/gemm8tc.cu` (appended to `gdn_kernels.cu`): reuses the gemv8 int8 weights (no extra memory), permutes k
 inside each 16-wide chunk so a warp reads 128-byte lines, int8 -> fp16 with byte_perm + one exact fp16 subtraction,
-mma m16n8k8, 8-warp blocks staging x in 128-input chunks, K split over blocks only when fewer than ~80 blocks, the last
-block reduces and zeroes its workspace (graph-safe). Emulator: 6/6 cases exact (2e-4 vs int8 reference), workspace clean.
-`tools/bench_gemm8tc.py`, Kaggle T4, all matmuls of one decode step:
+mma m16n8k8, 8-warp blocks staging x in 128-input chunks, K split over blocks only when fewer than ~80 blocks.
+`tools/bench_gemm8tc.py`, Kaggle T4, all matmuls of one decode step (first float-atomic version):
 
 | batch | cuBLAS fp16 | gemm8tc |
 |---|---|---|
@@ -59,9 +58,41 @@ block reduces and zeroes its workspace (graph-safe). Emulator: 6/6 cases exact (
 | 64 | 10.11 ms | 13.74 ms (slower) |
 
 (First version with 4-warp blocks and the whole x slice staged was 0.57x at batch 32: one block per SM, latency-bound.)
-Rule now in `gdn_backbone.py`: gemm8tc for every matmul at batches 5-16, and for the LM head up to batch 32
-(`TC8_MAX_B`, `TC8_HEAD_MAX_B`). **Not yet run on GPU inside the model**: `tools/acc_tc8.py` (accuracy at batches 8/16/32
-and decode-step times) and the full checks are pending; a Kaggle session restart lost the uploaded files.
+
+**Determinism.** The first full check (3 December) failed *history independence* (largest logit difference 0.19 at
+B=5 T=100 D=8): the split-K partials were added with float `atomicAdd`, whose order changes from run to run. A diagnostic
+(three fresh backbones, same input) gave 0.0 with gemm8tc off and 0.29 with it on. Two fixes were measured:
+
+| decode step, T4 | cuBLAS | float atomics (not reproducible) | per-split slices, fixed-order sum | **64-bit fixed-point integer atomics** |
+|---|---|---|---|---|
+| B=8 | 8.13-8.18 ms | 5.37 ms | 5.73-5.87 ms | **5.56 ms (1.47x)** |
+| B=16 | 9.18-9.24 ms | 6.47 ms | 7.35-7.85 ms | **6.85 ms (1.35x)** |
+
+Adopted: each partial is rounded to a multiple of 2^-30 (range +-8e9, far beyond any activation) and added with an integer
+`atomicAdd`; integer addition does not depend on order, so the result is bit-identical on every run. Emulator: 6/6 cases
+(2e-4 against the int8 reference), workspace left zero, second call bit-identical. The launcher also takes the workspace
+size and never splits K beyond it.
+
+**Threshold.** `tools/q8_threshold.py` (decode step, ms) moved the gemv8 / gemm8tc boundary from 4 to 2:
+
+| batch | gemv8 | gemm8tc |
+|---|---|---|
+| 2 | 4.57 | 4.52-4.64 (tie, gemv8 kept) |
+| 3 | 5.10 | **4.73** |
+| 4 | 5.78 | **4.86** |
+
+Rule in `gdn_backbone.py`: gemv8 for batches 1-2 (`Q8_MAX_B`), gemm8tc for every matmul at batches 3-16 (`TC8_MAX_B`),
+and for the LM head up to batch 32 (`TC8_HEAD_MAX_B`), cuBLAS above.
+
+**Accuracy** on WikiText (256-token prompts, 64 decoded tokens): batches of 8/16/32 (7,680 positions) cuBLAS top-1 0.9975,
+KL 5.2e-4; gemm8tc **top-1 0.9932, KL 7.8e-4**. Batches of 2/3/4 (1,856 positions): gemv8 0.9957, gemm8tc 0.9968, KL 9.9e-4.
+
+**Full checks, final version** (Kaggle T4, 3 December): `evaluate.py` correct, top-1 0.9977, KL 8.9e-4, **end to end
+9.06x** (prefill 1x4096 8.17x, prefill 8x512 8.78x, decode 1 9.75x, decode 32 9.62x; the run before the fixes, with float
+atomics and gemv8 to batch 4: 8.99x; the per-split version: 9.13x, noise level). Audit, fp16 and bf16: all odd shapes pass,
+**history independence 0.00e+00**; the only flag is the known *memory released* 8,519,680 bytes, PyTorch's own cuBLAS
+workspace (plain PyTorch control keeps the same). `robust.py`: 17,039,360 bytes kept five times (flat, as plain PyTorch),
+2222.64 MiB flat over 120 batches, 64x4096+256 finite at 10.37 GiB peak; decode B=3 10.64x, B=4 10.94x (was 8.09x), B=8 10.26x, B=16 9.77x, B=32 11.13x.
 
 ## 0h. Chunked attention for long prompts: adopted from 2048 tokens (`tools/bench_attn*.py`, `tools/ab_attn.py`, Kaggle T4)
 

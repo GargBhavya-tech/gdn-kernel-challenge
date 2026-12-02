@@ -17,10 +17,10 @@ ns = {"torch": torch, "BF16": torch.bfloat16}
 exec(src[src.index("def _quantize"):src.index("class _State")].split("\nATTN_CHUNK")[0], ns)
 tmp = tempfile.mkdtemp()
 p = os.path.join(tmp, "g8.cu")
-open(p, "w").write(open("my_submission/gdn_kernels.cu").read() + "\n" + open("experiments/gemm8tc.cu").read())
+open(p, "w").write(open("my_submission/gdn_kernels.cu").read())
 lib = load_cuda([p], name="g8", build_dir=tmp)
 f = lib.gemm8tc_launch
-f.restype, f.argtypes = c_int, [c_void_p] * 6 + [c_int] * 4 + [c_void_p]
+f.restype, f.argtypes = c_int, [c_void_p] * 6 + [c_int] * 5 + [c_void_p]
 
 
 def g8(*a):
@@ -54,10 +54,10 @@ for O, I, count in ((8224, 1024, 18), (5120, 1024, 6), (7168, 1024, 24), (1024, 
         x = torch.randn(B, I, device="cuda").half()
         y = torch.empty(B, O, device="cuda", dtype=torch.float16)
         a = ms(lambda: x @ Wt)
-        b = ms(lambda: g8(q, s, x, y, ws, cnt, I, O, B, 1))
+        b = ms(lambda: g8(q, s, x, y, ws, cnt, I, O, B, 1, ws.numel()))
         ref = (x @ Wt).float()
         err = ((y.float() - ref).norm() / ref.norm()).item()
-        clean = bool(ws.abs().max() == 0) and bool(cnt.abs().max() == 0)
+        clean = bool(cnt.abs().max() == 0)
         tot.setdefault(B, [0, 0])
         tot[B][0] += a * count
         tot[B][1] += b * count

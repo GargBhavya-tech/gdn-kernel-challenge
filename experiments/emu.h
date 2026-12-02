@@ -31,6 +31,9 @@ struct dim3 { unsigned x, y, z; dim3(unsigned a = 1, unsigned b = 1, unsigned c 
 // blocks run one after another and threads are fibers on one OS thread: atomics are plain read-modify-writes
 template <class T> static T atomicAdd(T* p, T v) { T o = *p; *p = o + v; return o; }
 static void __threadfence() {}
+template <class T> static T __ldcg(const T* p) { return *p; }
+static long long __float2ll_rn(float x) { return llrintf(x); }
+static float __ll2float_rn(long long x) { return (float)x; }
 struct idx3 { int x, y, z; };
 static idx3 threadIdx, blockIdx, blockDim;
 using std::max;

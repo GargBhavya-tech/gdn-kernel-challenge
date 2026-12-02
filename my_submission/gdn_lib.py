@@ -32,7 +32,7 @@ gdn_layer = _bind("gdn_layer", _P * 13 + _I + _F + _I * 2)
 attn_qkv = _bind("attn_qkv", _P * 9 + _I * 3 + _F + _I)
 attn_gate = _bind("attn_gate", _P * 3 + _I * 6)
 gemv8 = _bind("gemv8", _P * 4 + _I * 4)
-gemm8tc = _bind("gemm8tc", _P * 6 + _I * 4)
+gemm8tc = _bind("gemm8tc", _P * 6 + _I * 5)
 swiglu = _bind("swiglu", _P * 2 + _I * 2)
 _prefill_tc16 = _bind("gdn_prefill_tc16", _P * 10 + _I * 4)
 

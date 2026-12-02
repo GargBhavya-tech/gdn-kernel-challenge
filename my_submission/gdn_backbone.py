@@ -13,7 +13,7 @@ GDN_OUT = 6144 + 2048 + 16 + 16          # fused [qkv | z | a | b]
 STRIDE4 = GDN_OUT // 4
 Z_OFF, A_OFF, B_OFF = 6144 * 2, 8192 * 2, 8208 * 2       # byte offsets inside a fused row
 LAZY = 9                                 # pending state updates per layer (LAZY in gdn_kernels.cu)
-Q8_MAX_B = 4                             # decode batches up to this size use the int8 weights (see gemv8)
+Q8_MAX_B = 2                             # decode batches up to this size: int8 weights with gemv8 (T4: gemm8tc wins from 3)
 TC8_MAX_B = 16                           # up to this batch, the int8 weights on tensor cores (gemm8tc) for every matmul
 TC8_HEAD_MAX_B = 32                      # and up to this one for the LM head (T4: 1.28 against 2.10 ms at batch 32)
 BUCKET = 64                            # cache length granularity
@@ -118,7 +118,7 @@ class Backbone:
             self.layers.append(L)
         self.q8 = {id(w): _quantize(w.t().contiguous()) for L in self.layers for w in (L["proj"], L["out"], L["mlp"], L["down"])}
         self.q8[id(self.embed)] = _quantize(self.embed.t().contiguous())          # for the LM head
-        dev0 = self.embed.device                 # gemm8tc scratch: fp32 partial sums and counters, left zero by every call
+        dev0 = self.embed.device                 # gemm8tc scratch: 64-bit partial sums and counters, left zero by every call
         self.g8ws = torch.zeros(64 * 8224, dtype=torch.float32, device=dev0)
         self.g8cnt = torch.zeros(1024, dtype=torch.int32, device=dev0)
         final = norm("norm.weight")
@@ -143,7 +143,7 @@ class Backbone:
         y = torch.empty(x.shape[0], w.shape[1], dtype=x.dtype, device=x.device)
         if B > Q8_MAX_B:
             G.gemm8tc(q.data_ptr(), s.data_ptr(), x.data_ptr(), y.data_ptr(), self.g8ws.data_ptr(), self.g8cnt.data_ptr(),
-                      x.shape[1], w.shape[1], B, int(x.dtype == torch.float16))
+                      x.shape[1], w.shape[1], B, int(x.dtype == torch.float16), self.g8ws.numel())
             return y
         G.gemv8(q.data_ptr(), s.data_ptr(), x.data_ptr(), y.data_ptr(), x.shape[1], w.shape[1], x.shape[0], int(x.dtype == torch.float16))
         return y

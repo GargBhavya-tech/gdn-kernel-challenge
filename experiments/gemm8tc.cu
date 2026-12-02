@@ -4,7 +4,9 @@
 // Within each 16-wide k chunk the k order is permuted (a sum does not care): lane (g, tid) takes bytes 4tid..4tid+3 of rows
 // g and g+8, which are its A fragments for both k8 halves, so a warp reads 8 rows x 16 bytes = one 128-byte line per load.
 // The block's slice of x is staged in shared memory once (one barrier). Small matrices split K over blocks (KS); the last
-// block of a row block to finish adds the fp32 partials, writes y and zeroes its workspace, so the kernel leaves no state.
+// block of a row block to finish writes y. The partials are added as 64-bit fixed point (2^-30 steps, range +-8e9) with
+// integer atomics, which give the same sum in any order: bit-reproducible. The last block zeroes its workspace and counter,
+// so the kernel leaves no state.
 #ifdef __CUDACC__
 __device__ __forceinline__ void mma8(float* C, u32 a0, u32 a1, u32 b0) {
     asm volatile("mma.sync.aligned.m16n8k8.row.col.f32.f16.f16.f32 {%0,%1,%2,%3}, {%4,%5}, {%6}, {%7,%8,%9,%10};"
@@ -28,26 +30,16 @@ static u32 i8pair(u32 q, u32 sel) {
 static float ld_cg(const float* p) { return *p; }
 #endif
 
+constexpr int GT_W = 8, GT_CH = 128, GT_LD = GT_CH / 2 + 4;   // warps per block; inputs per staged chunk; row stride (u32)
 template <int F, int NO, int TW>          // NO: 8-row groups of the batch (B <= 8 NO); TW: 16-row tiles per warp
 __global__ void gemm8tc_kernel(const u32* __restrict__ q, const u16* __restrict__ s,
         const u16* __restrict__ x, u16* __restrict__ y, float* __restrict__ ws, int* __restrict__ cnt, int I, int O, int B,
         int KS) {
     extern __shared__ float xsmf[];
-    u32* xsm = (u32*)xsmf;                                            // [NO*8][Ik/2 + 4] fp16 pairs
-    const int Ik = I / KS, k0 = blockIdx.y * Ik, ld = Ik / 2 + 4;    // row stride in u32 (+16 bytes: no bank conflicts)
+    u32* xsm = (u32*)xsmf;                                            // [NO*8][GT_LD] fp16 pairs of one 128-input chunk
+    const int Ik = I / KS, k0 = blockIdx.y * Ik;
     const int t = threadIdx.x, lane = t & 31, w = t >> 5, g = lane >> 2, tid = lane & 3;
-    for (int e = t; e < NO * 8 * (Ik / 2); e += 128) {
-        const int r = e / (Ik / 2), c = e % (Ik / 2);
-        u32 v = 0;
-        if (r < B) {
-            const u16* p = x + (size_t)r * I + k0 + 2 * c;
-            v = F ? *(const u32*)p
-                  : (u32)__half_as_ushort(__float2half(bf_lo(p[0]))) | ((u32)__half_as_ushort(__float2half(bf_lo(p[1]))) << 16);
-        }
-        xsm[r * ld + c] = v;
-    }
-    __syncthreads();
-    const int tile0 = (blockIdx.x * 4 + w) * TW;                     // first 16-row tile of this warp
+    const int tile0 = (blockIdx.x * GT_W + w) * TW;                  // first 16-row tile of this warp
     const int C16 = I / 16, G64 = I / 64;
     float acc[TW][NO][4];
 #pragma unroll
@@ -56,8 +48,21 @@ __global__ void gemm8tc_kernel(const u32* __restrict__ q, const u16* __restrict_
         for (int n = 0; n < NO; ++n)
 #pragma unroll
             for (int i = 0; i < 4; ++i) acc[j][n][i] = 0.f;
-    const int c0 = k0 / 16, c1 = c0 + Ik / 16;
-    for (int c = c0; c < c1; c += 4) {                               // one 64-input group per iteration
+    for (int kc = k0; kc < k0 + Ik; kc += GT_CH) {
+    __syncthreads();                                                 // the previous chunk is consumed
+    for (int e = t; e < NO * 8 * (GT_CH / 2); e += GT_W * 32) {
+        const int r = e / (GT_CH / 2), cc = e % (GT_CH / 2);
+        u32 v = 0;
+        if (r < B) {
+            const u16* p = x + (size_t)r * I + kc + 2 * cc;
+            v = F ? *(const u32*)p
+                  : (u32)__half_as_ushort(__float2half(bf_lo(p[0]))) | ((u32)__half_as_ushort(__float2half(bf_lo(p[1]))) << 16);
+        }
+        xsm[r * GT_LD + cc] = v;
+    }
+    __syncthreads();
+    const int c0 = kc / 16;
+    for (int c = c0; c < c0 + GT_CH / 16; c += 4) {                  // one 64-input group per iteration
         u32 a[TW][4][2];
 #pragma unroll
         for (int j = 0; j < TW; ++j) {
@@ -82,7 +87,7 @@ __global__ void gemm8tc_kernel(const u32* __restrict__ q, const u16* __restrict_
             u32 b0[NO], b1[NO];
 #pragma unroll
             for (int n = 0; n < NO; ++n) {
-                const u32* xr = xsm + (n * 8 + g) * ld + (c + u - c0) * 8 + tid * 2;
+                const u32* xr = xsm + (n * 8 + g) * GT_LD + (c + u - c0) * 8 + tid * 2;
                 b0[n] = xr[0];
                 b1[n] = xr[1];
             }
@@ -113,6 +118,7 @@ __global__ void gemm8tc_kernel(const u32* __restrict__ q, const u16* __restrict_
             }
         }
     }
+    }
     // C fragment: rows (outputs) g, g + 8 of the tile; columns (batch) n*8 + 2tid, +1
     if (KS == 1) {
 #pragma unroll
@@ -133,7 +139,9 @@ __global__ void gemm8tc_kernel(const u32* __restrict__ q, const u16* __restrict_
 #pragma unroll
             for (int i = 0; i < 4; ++i) {
                 const int b = n * 8 + tid * 2 + (i & 1), o = (tile0 + j) * 16 + g + (i >> 1) * 8;
-                if (b < B && o < O) atomicAdd(ws + (size_t)b * O + o, acc[j][n][i]);
+                if (b < B && o < O)
+                    atomicAdd((unsigned long long*)ws + (size_t)b * O + o,
+                              (unsigned long long)__float2ll_rn(acc[j][n][i] * 1073741824.f));
             }
     __threadfence();
     __syncthreads();
@@ -142,35 +150,35 @@ __global__ void gemm8tc_kernel(const u32* __restrict__ q, const u16* __restrict_
     __syncthreads();
     if (!last) return;
     __threadfence();
-    const int r0 = blockIdx.x * 64 * TW, rows = min(64 * TW, O - r0);
-    for (int e = t; e < B * rows; e += 128) {
+    const int r0 = blockIdx.x * GT_W * 16 * TW, rows = min(GT_W * 16 * TW, O - r0);
+    for (int e = t; e < B * rows; e += GT_W * 32) {
         const int b = e / rows, o = r0 + e % rows;
-        float* p = ws + (size_t)b * O + o;
-        const float v = ld_cg(p);
-        *p = 0.f;
+        long long* p = (long long*)ws + (size_t)b * O + o;
+        const float v = __ll2float_rn(__ldcg(p)) * 9.31322574615478515625e-10f;     // * 2^-30
+        *p = 0;
         y[(size_t)b * O + o] = F ? __half_as_ushort(__float2half(v)) : to_bf16(v);
     }
     if (t == 0) cnt[blockIdx.x] = 0;
 }
 
-// ws: >= B * O floats and cnt: >= ceil(O / 64) ints, both zero on the first call (the kernel leaves them zero)
+// ws: wscap floats, used as B * O 64-bit sums when K is split (only if 2 B O <= wscap); ws and cnt (>= ceil(O / 128)
+// ints) zero on the first call, and the kernel leaves them zero
 extern "C" int gemm8tc_launch(const void* q, const void* s, const void* x, void* y, void* ws, void* cnt, int I, int O, int B,
-                              int fmt, void* stream) {
-    if (B < 1 || B > 64 || I % 64 || O % 32) return (int)cudaErrorInvalidValue;
+                              int fmt, int wscap, void* stream) {
+    if (B < 1 || B > 64 || I % GT_CH || O % 32) return (int)cudaErrorInvalidValue;
     const int NO = B <= 8 ? 1 : B <= 16 ? 2 : B <= 32 ? 4 : 8;
-    const int TW = O >= 128 * 60 ? 2 : 1;                            // two tiles per warp only when blocks stay plentiful
-    const int rb = (O + 64 * TW - 1) / (64 * TW);
-    const int maxk = NO == 8 ? 256 : 512;                             // staged x: NO*8 rows x Ik halves <= ~33 KB
-    int KS = 1;
-    while ((I / KS > maxk || rb * KS < 120) && KS < I / 64) {         // enough blocks for 40 SMs, and x fits
+    const int TW = O >= GT_W * 32 * 80 ? 2 : 1;                     // two tiles per warp only when blocks stay plentiful
+    const int rb = (O + GT_W * 16 * TW - 1) / (GT_W * 16 * TW);
+    int KS = 1;                                                      // split K only to give 40 SMs at least ~80 blocks
+    while (rb * KS < 80 && KS < I / GT_CH) {
         int n = KS + 1;
-        while ((I / 64) % n) ++n;
+        while ((I / GT_CH) % n) ++n;
+        if ((size_t)2 * B * O > (size_t)wscap) break;
         KS = n;
     }
-    const size_t sh = (size_t)NO * 8 * (I / KS / 2 + 4) * 4;
+    const size_t sh = (size_t)NO * 8 * GT_LD * 4;
     const dim3 grid(rb, KS);
-#define G8(F, N, T) gemm8tc_kernel<F, N, T><<<grid, 128, sh, (cudaStream_t)stream>>>((const u32*)q, (const u16*)s, \
-        (const u16*)x, (u16*)y, (float*)ws, (int*)cnt, I, O, B, KS)
+#define G8(F, N, T) gemm8tc_kernel<F, N, T><<<grid, GT_W * 32, sh, (cudaStream_t)stream>>>((const u32*)q, (const u16*)s,         (const u16*)x, (u16*)y, (float*)ws, (int*)cnt, I, O, B, KS)
 #define G8N(F, T) do { if (NO == 1) G8(F, 1, T); else if (NO == 2) G8(F, 2, T); else if (NO == 4) G8(F, 4, T); else G8(F, 8, T); } while (0)
     if (fmt) { if (TW == 2) G8N(1, 2); else G8N(1, 1); }
     else { if (TW == 2) G8N(0, 2); else G8N(0, 1); }

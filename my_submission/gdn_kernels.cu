@@ -1174,7 +1174,9 @@ extern "C" int gdn_prefill_tc16_launch(const void* qkv, const void* a, const voi
 // Within each 16-wide k chunk the k order is permuted (a sum does not care): lane (g, tid) takes bytes 4tid..4tid+3 of rows
 // g and g+8, which are its A fragments for both k8 halves, so a warp reads 8 rows x 16 bytes = one 128-byte line per load.
 // The block's slice of x is staged in shared memory once (one barrier). Small matrices split K over blocks (KS); the last
-// block of a row block to finish adds the fp32 partials, writes y and zeroes its workspace, so the kernel leaves no state.
+// block of a row block to finish writes y. The partials are added as 64-bit fixed point (2^-30 steps, range +-8e9) with
+// integer atomics, which give the same sum in any order: bit-reproducible. The last block zeroes its workspace and counter,
+// so the kernel leaves no state.
 #ifdef __CUDACC__
 __device__ __forceinline__ void mma8(float* C, u32 a0, u32 a1, u32 b0) {
     asm volatile("mma.sync.aligned.m16n8k8.row.col.f32.f16.f16.f32 {%0,%1,%2,%3}, {%4,%5}, {%6}, {%7,%8,%9,%10};"
@@ -1307,7 +1309,9 @@ __global__ void gemm8tc_kernel(const u32* __restrict__ q, const u16* __restrict_
 #pragma unroll
             for (int i = 0; i < 4; ++i) {
                 const int b = n * 8 + tid * 2 + (i & 1), o = (tile0 + j) * 16 + g + (i >> 1) * 8;
-                if (b < B && o < O) atomicAdd(ws + (size_t)b * O + o, acc[j][n][i]);
+                if (b < B && o < O)
+                    atomicAdd((unsigned long long*)ws + (size_t)b * O + o,
+                              (unsigned long long)__float2ll_rn(acc[j][n][i] * 1073741824.f));
             }
     __threadfence();
     __syncthreads();
@@ -1319,17 +1323,18 @@ __global__ void gemm8tc_kernel(const u32* __restrict__ q, const u16* __restrict_
     const int r0 = blockIdx.x * GT_W * 16 * TW, rows = min(GT_W * 16 * TW, O - r0);
     for (int e = t; e < B * rows; e += GT_W * 32) {
         const int b = e / rows, o = r0 + e % rows;
-        float* p = ws + (size_t)b * O + o;
-        const float v = ld_cg(p);
-        *p = 0.f;
+        long long* p = (long long*)ws + (size_t)b * O + o;
+        const float v = __ll2float_rn(__ldcg(p)) * 9.31322574615478515625e-10f;     // * 2^-30
+        *p = 0;
         y[(size_t)b * O + o] = F ? __half_as_ushort(__float2half(v)) : to_bf16(v);
     }
     if (t == 0) cnt[blockIdx.x] = 0;
 }
 
-// ws: >= B * O floats and cnt: >= ceil(O / 128) ints, both zero on the first call (the kernel leaves them zero)
+// ws: wscap floats, used as B * O 64-bit sums when K is split (only if 2 B O <= wscap); ws and cnt (>= ceil(O / 128)
+// ints) zero on the first call, and the kernel leaves them zero
 extern "C" int gemm8tc_launch(const void* q, const void* s, const void* x, void* y, void* ws, void* cnt, int I, int O, int B,
-                              int fmt, void* stream) {
+                              int fmt, int wscap, void* stream) {
     if (B < 1 || B > 64 || I % GT_CH || O % 32) return (int)cudaErrorInvalidValue;
     const int NO = B <= 8 ? 1 : B <= 16 ? 2 : B <= 32 ? 4 : 8;
     const int TW = O >= GT_W * 32 * 80 ? 2 : 1;                     // two tiles per warp only when blocks stay plentiful
@@ -1338,6 +1343,7 @@ extern "C" int gemm8tc_launch(const void* q, const void* s, const void* x, void*
     while (rb * KS < 80 && KS < I / GT_CH) {
         int n = KS + 1;
         while ((I / GT_CH) % n) ++n;
+        if ((size_t)2 * B * O > (size_t)wscap) break;
         KS = n;
     }
     const size_t sh = (size_t)NO * 8 * GT_LD * 4;
