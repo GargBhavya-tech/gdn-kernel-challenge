@@ -62,12 +62,14 @@ class Backbone:
         W = weights
 
         def fused(prefix, names):
-            return torch.cat([W.pop(f"{prefix}{n}.weight") for n in names]).to(self.mm).contiguous()
+            # stored transposed, [I, O]: cuBLAS picks faster kernels for x @ w at decode batch sizes (T4: 9.1 against
+            # 11.1 ms for all matmuls of a batch-32 step)
+            return torch.cat([W.pop(f"{prefix}{n}.weight") for n in names]).to(self.mm).t().contiguous()
 
         def norm(name):
             return W.pop(name).to(BF16).contiguous()
 
-        self.embed = W.pop("embed_tokens.weight").to(torch.float16)
+        self.embed = W.pop("embed_tokens.weight").to(torch.float16).t().contiguous()    # [1024, vocab], LM head and lookup
         self.layers = []
         for i, t in enumerate(d.layer_types):
             p = f"layers.{i}."
@@ -85,8 +87,8 @@ class Backbone:
                 L.update(proj=fused(q, ("q_proj", "k_proj", "v_proj")), out=fused(q, ("o_proj",)),
                          q_norm=norm(q + "q_norm.weight"), k_norm=norm(q + "k_norm.weight"))
             self.layers.append(L)
-        self.q8 = {id(w): _quantize(w) for L in self.layers for w in (L["proj"], L["out"], L["mlp"], L["down"])}
-        self.q8[id(self.embed)] = _quantize(self.embed)          # for the LM head
+        self.q8 = {id(w): _quantize(w.t().contiguous()) for L in self.layers for w in (L["proj"], L["out"], L["mlp"], L["down"])}
+        self.q8[id(self.embed)] = _quantize(self.embed.t().contiguous())          # for the LM head
         final = norm("norm.weight")
         # every sublayer output is added and immediately normalized for the next sublayer
         self.next_norm = [L["in_norm"] for L in self.layers[1:]] + [final]
@@ -100,13 +102,17 @@ class Backbone:
 
     # ------------------------------------------------------------------ building blocks
     def _linear(self, x, w):
-        """x [.., I] @ w^T. Decode inputs are [B, I]: small batches use the int8 copy of w."""
+        """x [.., I] @ w, w stored [I, O]. Decode inputs are [B, I]: small batches use the int8 copy of w."""
         if x.dim() != 2 or x.shape[0] > Q8_MAX_B:
-            return F.linear(x, w)
+            return x @ w
         q, s = self.q8[id(w)]
-        y = torch.empty(x.shape[0], w.shape[0], dtype=x.dtype, device=x.device)
-        G.gemv8(q.data_ptr(), s.data_ptr(), x.data_ptr(), y.data_ptr(), x.shape[1], w.shape[0], x.shape[0], int(x.dtype == torch.float16))
+        y = torch.empty(x.shape[0], w.shape[1], dtype=x.dtype, device=x.device)
+        G.gemv8(q.data_ptr(), s.data_ptr(), x.data_ptr(), y.data_ptr(), x.shape[1], w.shape[1], x.shape[0], int(x.dtype == torch.float16))
         return y
+
+    def _embed(self, ids):
+        """Rows of the embedding for token ids of any shape; the table is stored transposed."""
+        return self.embed.index_select(1, ids.reshape(-1)).t().contiguous().view(*ids.shape, self.embed.shape[0])
 
     def _add_norm(self, h, x, w):
         n = torch.empty(h.shape, dtype=self.mm, device=h.device)
@@ -187,18 +193,18 @@ class Backbone:
 
     def _prefill_rows(self, ids, st, T, b0):
         """Prefill of batch rows b0 .. b0 + len(ids): fills their part of the state, returns their last-token logits."""
-        h = F.embedding(ids, self.embed).to(BF16).contiguous()
+        h = self._embed(ids).to(BF16).contiguous()
         n = self._add_norm(h, None, self.layers[0]["in_norm"])
         for i, L in enumerate(self.layers):
             x = self._gdn(i, L, n, st, T, b0) if L["gdn"] else self._attn_prefill(i, L, n, st, T, b0)
             n = self._add_norm(h, x, L["post_norm"])
             del x
             n = self._add_norm(h, self._mlp(L, n), self.next_norm[i])
-        return F.linear(n[:, -1].to(torch.float16), self.embed)
+        return n[:, -1].to(torch.float16) @ self.embed
 
     # ------------------------------------------------------------------ decode
     def _decode_step(self, st):
-        h = F.embedding(st.ids, self.embed).to(BF16)
+        h = self._embed(st.ids).to(BF16).contiguous()
         hide =self.arange[:st.key[1]] > st.pos
         n = self._add_norm(h, None, self.layers[0]["in_norm"])
         for i, L in enumerate(self.layers):
