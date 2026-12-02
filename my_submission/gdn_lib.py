@@ -37,7 +37,7 @@ _prefill_tc16 = _bind("gdn_prefill_tc16", _P * 10 + _I * 4)
 
 # The tensor-core prefill (fp16 mma m16n8k8, sm_75 and newer) wins once several sequences give enough heads to fill the GPU;
 # with one sequence the serial walk over chunks dominates and the 4-token kernel is a little faster (measured on a T4).
-TC16_MIN_B = 4
+TC16_MIN_B = 2
 _TC16_OK = torch.cuda.is_available() and torch.cuda.get_device_capability() >= (7, 5)
 NCOEF = 36                       # floats per (sequence, head, 4-token chunk) of the 4-token kernel's scratch
 _TC16_BYTES = 52 * 4 + (512 + 2048) * 2   # per (sequence, head, 16-token chunk): scalars, two 16x16 matrices, k transposed

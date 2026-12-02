@@ -19,7 +19,25 @@ shapes and all 18 real layers, o error 5e-4 to 1.3e-3 and S error 1e-4 to 4e-4 (
 Reading: with one sequence only 16 heads exist, and the serial walk over chunks dominates either way. With several
 sequences the tensor cores pay off. A rule "tensor cores when B >= 4" (a batch-size rule like int8 at B <= 2, not input
 detection) would raise the gdn_prefill kernel geomean by about 4% and cut the GDN part of 8x512 prefill by 16%.
-B = 2 and 3 are not measured yet, so the threshold is not settled.
+**Wired in (2 December, Kaggle T4):** `gdn_lib.gdn_prefill_any` picks the tensor-core kernel for batches of 2 or more on
+sm_75+ (solution slot and backbone). `tools/bench_threshold.py` (both kernels, same harness, all correct):
+
+| B x T | 4-token | tensor-core | |
+|---|---|---|---|
+| 2 x 512 | 1.391 ms | 0.787 ms | +77% |
+| 3 x 512 | 1.407 | 1.060 | +33% |
+| 2 x 2048 | 3.280 | 2.350 | +40% |
+| 3 x 2048 | 4.651 | 3.163 | +47% |
+| 2 x 4096 | 6.608 | 4.391 | +50% |
+| 5 x 777 | 2.932 | 2.228 | +32% |
+
+So the threshold is 2. (One sequence stays on the 4-token kernel: the dedicated benchmark had it 1-5% faster there.)
+
+`evaluate.py` with the kernel at B >= 4 (same run): **end to end 8.40x** (was 8.21x / 8.18x); prefill 1x4096 7.54x, 8x512
+**8.27x** (was 7.75x); decode b1 9.86x, b32 8.09x. Kernels: 25.08x, 6.31x, gdn_prefill **7.35x** (was 7.19x), 5.28x, 7.95x.
+Correctness: dev set top-1 99.77% (KL 6.7e-4); batch 1 99.23% (bf16) and 99.26% (fp16); all odd shapes pass; history
+independence exact. The audit's "memory released" line shows the same 8,519,680 bytes as before, which is PyTorch's cuBLAS
+workspace (section 0b).
 
 ## 0b. Stress test of the final version (`tools/robust.py`, Kaggle T4)
 
