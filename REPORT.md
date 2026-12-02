@@ -43,6 +43,26 @@ Memory stress test with the final setting (batch >= 2): bytes kept after deletin
 plain PyTorch; 2220.6 MiB held after 20..120 random batches (no growth); 64x4096+256 peaks at 10.37 GiB. Prefill off the
 published scenarios: 2x2048 8.08x, 3x333 8.18x, 4x512 7.51x, 16x256 8.08x, 64x33 9.17x (one sequence unchanged).
 
+## 0i. int8-weight GEMM on fp16 tensor cores for decode batches (gemm8tc): wired in, GPU validation pending
+
+`experiments/gemm8tc.cu` (now appended to `gdn_kernels.cu`): reuses the gemv8 int8 weights (no extra memory), permutes k
+inside each 16-wide chunk so a warp reads 128-byte lines, int8 -> fp16 with byte_perm + one exact fp16 subtraction,
+mma m16n8k8, 8-warp blocks staging x in 128-input chunks, K split over blocks only when fewer than ~80 blocks, the last
+block reduces and zeroes its workspace (graph-safe). Emulator: 6/6 cases exact (2e-4 vs int8 reference), workspace clean.
+`tools/bench_gemm8tc.py`, Kaggle T4, all matmuls of one decode step:
+
+| batch | cuBLAS fp16 | gemm8tc |
+|---|---|---|
+| 8 | 9.60 ms | **6.08 ms (1.58x)** |
+| 16 | 9.63 ms | **6.51 ms (1.48x)** |
+| 32 | 9.49 ms | 8.74 ms (1.09x); LM head alone **1.28 against 2.10 ms** |
+| 64 | 10.11 ms | 13.74 ms (slower) |
+
+(First version with 4-warp blocks and the whole x slice staged was 0.57x at batch 32: one block per SM, latency-bound.)
+Rule now in `gdn_backbone.py`: gemm8tc for every matmul at batches 5-16, and for the LM head up to batch 32
+(`TC8_MAX_B`, `TC8_HEAD_MAX_B`). **Not yet run on GPU inside the model**: `tools/acc_tc8.py` (accuracy at batches 8/16/32
+and decode-step times) and the full checks are pending; a Kaggle session restart lost the uploaded files.
+
 ## 0h. Chunked attention for long prompts: adopted from 2048 tokens (`tools/bench_attn*.py`, `tools/ab_attn.py`, Kaggle T4)
 
 `causal_attention` in `gdn_backbone.py` (fp16 path only; GPUs with native bf16 keep PyTorch's kernel): query chunks of 256
