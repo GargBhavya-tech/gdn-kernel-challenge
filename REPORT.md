@@ -43,6 +43,20 @@ Memory stress test with the final setting (batch >= 2): bytes kept after deletin
 plain PyTorch; 2220.6 MiB held after 20..120 random batches (no growth); 64x4096+256 peaks at 10.37 GiB. Prefill off the
 published scenarios: 2x2048 8.08x, 3x333 8.18x, 4x512 7.51x, 16x256 8.08x, 64x33 9.17x (one sequence unchanged).
 
+## 0d. gdn_decode with more blocks and wider loads (idea B): rejected (`tools/bench_decode.py`, Kaggle T4)
+
+Two variants in `experiments/gdn_decode_v.cu` (emulator-exact): a head split over 4 blocks of 32 columns with the key rows
+split over the threads (32 state values per thread instead of 128), with 4-byte (v1) or 16-byte (v2) loads.
+
+| B | submitted | v1 | v2 |
+|---|---|---|---|
+| 1 | 0.0271 ms | 0.0279 | 0.0279 |
+| 32 | 0.3359 | 0.3402 | 0.3461 |
+| 256 | 2.5905 | 2.6549 | 2.6810 |
+
+Both are 1-4% slower everywhere. At B = 256 the submitted kernel moves 537 MB in 2.59 ms, about 207 GB/s, close to what a T4
+delivers in practice, so occupancy and load width were not the limit. Batch 1 is launch overhead, not work.
+
 ## 0b. Stress test of the final version (`tools/robust.py`, Kaggle T4)
 
 - **No leak:** 5 backbones created and deleted keep 17,039,360 bytes every time, with no growth; plain PyTorch keeps exactly the
