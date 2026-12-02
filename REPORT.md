@@ -43,6 +43,14 @@ Memory stress test with the final setting (batch >= 2): bytes kept after deletin
 plain PyTorch; 2220.6 MiB held after 20..120 random batches (no growth); 64x4096+256 peaks at 10.37 GiB. Prefill off the
 published scenarios: 2x2048 8.08x, 3x333 8.18x, 4x512 7.51x, 16x256 8.08x, 64x33 9.17x (one sequence unchanged).
 
+## 0f. Sequence-parallel prefill for one long sequence (idea 1): rejected on paper
+
+Splitting one sequence into pieces needs, per piece, its local final state *and* its 128x128 transition (as much work as
+the state itself), then a serial combine, then a re-run of every piece from its true start state for the outputs: 2-3x the
+arithmetic. On the T4 one sequence already nearly fills the GPU. Measured per token: 0.75 us at 1x16384 against 0.59 us at
+4x2048 (old kernel); tensor-core kernel 2.69 ms at 1x4096 against 3.99 ms for twice the tokens at 4x2048. So perfect
+parallelism could gain at most ~1.3x, less than the extra work costs. It pays on large GPUs (many idle SMs), not on 40 SMs.
+
 ## 0e. int8 weights at decode batch 3 and 4 (idea C): adopted (`tools/bench_q8.py`, Kaggle T4)
 
 `gemv8` (both kernels) now also takes 3 and 4 rows; at 4 rows x 3584 inputs, x needs 56 KB of shared memory, so the launcher
