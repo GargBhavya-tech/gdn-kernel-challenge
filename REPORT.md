@@ -3,6 +3,24 @@
 Written 1 December 2026, after the Colab GPU limit was reached. Two kinds of evidence appear below and are kept apart:
 **measured on a GPU** (Colab T4) and **checked on this PC's CPU only** (accuracy or correctness, never speed).
 
+## 0c. fp16 tensor-core gdn_prefill on the T4 (`gpu-pending`, `tools/bench_tc16.py`, Kaggle T4, 2 December)
+
+Chunks of 16 tokens, `mma.sync m16n8k8` in fp16 (sm_75 has no bf16 tensor cores). Correct everywhere: all CHECK and BENCH
+shapes and all 18 real layers, o error 5e-4 to 1.3e-3 and S error 1e-4 to 4e-4 (limit 1.5e-2). Not yet in `main`.
+
+| shape (B, T) | submitted | fp16 tensor-core | change |
+|---|---|---|---|
+| (1, 512) | 0.317 ms (8.20x) | 0.333 ms (7.83x) | 5% slower |
+| (1, 4096) | 2.630 ms (7.34x) | 2.691 ms (7.03x) | 2% slower |
+| (1, 16384) | 10.576 ms (7.65x) | 10.692 ms (7.49x) | 1% slower |
+| (4, 2048) | 4.497 ms (8.04x) | 3.988 ms (8.93x) | **11% faster** |
+| (8, 512) | 2.269 ms (7.99x) | 1.917 ms (9.36x) | **16% faster** |
+
+Reading: with one sequence only 16 heads exist, and the serial walk over chunks dominates either way. With several
+sequences the tensor cores pay off. A rule "tensor cores when B >= 4" (a batch-size rule like int8 at B <= 2, not input
+detection) would raise the gdn_prefill kernel geomean by about 4% and cut the GDN part of 8x512 prefill by 16%.
+B = 2 and 3 are not measured yet, so the threshold is not settled.
+
 ## 0b. Stress test of the final version (`tools/robust.py`, Kaggle T4)
 
 - **No leak:** 5 backbones created and deleted keep 17,039,360 bytes every time, with no growth; plain PyTorch keeps exactly the
