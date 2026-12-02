@@ -39,6 +39,10 @@ Correctness: dev set top-1 99.77% (KL 6.7e-4); batch 1 99.23% (bf16) and 99.26% 
 independence exact. The audit's "memory released" line shows the same 8,519,680 bytes as before, which is PyTorch's cuBLAS
 workspace (section 0b).
 
+Memory stress test with the final setting (batch >= 2): bytes kept after deleting the backbone 17,039,360 five times, the same as
+plain PyTorch; 2220.6 MiB held after 20..120 random batches (no growth); 64x4096+256 peaks at 10.37 GiB. Prefill off the
+published scenarios: 2x2048 8.08x, 3x333 8.18x, 4x512 7.51x, 16x256 8.08x, 64x33 9.17x (one sequence unchanged).
+
 ## 0b. Stress test of the final version (`tools/robust.py`, Kaggle T4)
 
 - **No leak:** 5 backbones created and deleted keep 17,039,360 bytes every time, with no growth; plain PyTorch keeps exactly the
