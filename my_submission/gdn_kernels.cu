@@ -734,7 +734,57 @@ __global__ void gemv8_kernel(const uint4* __restrict__ w, const u16* __restrict_
         y[(size_t)b * O + tile * 32 + lane] = F ? __half_as_ushort(__float2half(acc[b])) : to_bf16(acc[b]);
 }
 
-// The same for few outputs: the four warps of a block share 32 outputs and take a quarter of the inputs each, so that four
+// One row of x (batch 1). Eight warps share 32 outputs and take an eighth of the inputs each: many small requests in flight
+// read the weights fastest (T4: 220-237 GB/s on the layer matrices, against 162-223 with larger pieces; the ceiling of a
+// plain read is 272). The first weights are requested before x is prepared. I / 64 must be a multiple of 8.
+template <int F>
+__global__ void gemv8_one_kernel(const uint4* __restrict__ w, const u16* __restrict__ s, const u64* __restrict__ x,
+                                 u16* __restrict__ y, int I) {
+    extern __shared__ float4 xs4[];
+    __shared__ float sum[8][32];
+    const int t = threadIdx.x, lane = t & 31, seg = t >> 5, G8 = I / 512, g0 = seg * G8;
+    const uint4* wp = w + (size_t)blockIdx.x * (I / 16) * 32 + lane;
+    const u16* sp = s + (size_t)blockIdx.x * (I / 64) * 32 + lane;
+    uint4 p[4];
+#pragma unroll
+    for (int k = 0; k < 4; ++k) p[k] = wp[(g0 * 4 + k) * 32];
+    u16 sc = sp[g0 * 32];
+    for (int i = t; i < I / 4; i += blockDim.x) {
+        const u64 v = x[i];
+        const u32 lo = (u32)v, hi = (u32)(v >> 32);
+        xs4[i] =
+            F ? make_float4(half_bits(lo & 0xffffu), half_bits(lo >> 16), half_bits(hi & 0xffffu), half_bits(hi >> 16))
+              : make_float4(bf_lo(lo), bf_hi(lo), bf_lo(hi), bf_hi(hi));
+    }
+    __syncthreads();
+    float acc = 0.f;
+    for (int g = g0;;) {
+        float a = 0.f;
+#pragma unroll
+        for (int m = 0; m < 16; ++m) {
+            const uint4 q4 = p[m / 4];
+            const u32 z = m % 4 == 0 ? q4.x : m % 4 == 1 ? q4.y : m % 4 == 2 ? q4.z : q4.w;
+            const float4 v = xs4[g * 16 + m];
+            a += (float)(signed char)z * v.x;
+            a += (float)(signed char)(z >> 8) * v.y;
+            a += (float)(signed char)(z >> 16) * v.z;
+            a += (float)(signed char)(z >> 24) * v.w;
+        }
+        acc += bf_lo(sc) * a;
+        if (++g == g0 + G8) break;
+#pragma unroll
+        for (int k = 0; k < 4; ++k) p[k] = wp[(g * 4 + k) * 32];
+        sc = sp[g * 32];
+    }
+    sum[seg][lane] = acc;
+    __syncthreads();
+    if (seg) return;
+#pragma unroll
+    for (int i = 1; i < 8; ++i) acc += sum[i][lane];
+    y[blockIdx.x * 32 + lane] = F ? __half_as_ushort(__float2half(acc)) : to_bf16(acc);
+}
+
+// Two to four rows and few outputs: the four warps of a block share 32 outputs and take a quarter of the inputs each, so that four
 // times as many warps work and x reaches shared memory four times faster. I / 64 must be a multiple of 8.
 template <int F, int NB>
 __global__ void gemv8_split_kernel(const uint4* __restrict__ w, const u16* __restrict__ s, const u16* __restrict__ x,
@@ -873,11 +923,16 @@ extern "C" int attn_gate_launch(const void* p, const void* out, void* y, int row
 }
 
 extern "C" int gemv8_launch(const void* w, const void* s, const void* x, void* y, int I, int O, int B, int fmt, void* stream) {
+    if (B == 1 && I % 512 == 0) {
+        const size_t shx = I * sizeof(float);
+        if (fmt) gemv8_one_kernel<1><<<O / 32, 256, shx, (cudaStream_t)stream>>>((const uint4*)w, (const u16*)s, (const u64*)x, (u16*)y, I);
+        else gemv8_one_kernel<0><<<O / 32, 256, shx, (cudaStream_t)stream>>>((const uint4*)w, (const u16*)s, (const u64*)x, (u16*)y, I);
+        return (int)cudaGetLastError();
+    }
     if (O < 4096 && I % 512 == 0) {
         const size_t shs = (size_t)B * I * sizeof(float);
 #define GEMV8S(F, NB)                                                                                                          gemv8_split_kernel<F, NB><<<O / 32, 128, shs, (cudaStream_t)stream>>>((const uint4*)w, (const u16*)s, (const u16*)x,                                                                           (u16*)y, I, O)
-        if (B == 1) { if (fmt) GEMV8S(1, 1); else GEMV8S(0, 1); }
-        else if (B == 2) { if (fmt) GEMV8S(1, 2); else GEMV8S(0, 2); }
+        if (B == 2) { if (fmt) GEMV8S(1, 2); else GEMV8S(0, 2); }
         else if (B == 3) { if (fmt) GEMV8S(1, 3); else GEMV8S(0, 3); }
         else if (B == 4) {                       // 4 x 3584 floats of x exceed the default 48 KB of shared memory
             if (shs > 48 * 1024) {

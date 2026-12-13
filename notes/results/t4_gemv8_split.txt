@@ -1,0 +1,22 @@
+Tesla T4, 13 December 2026. tools/bench_b1.py, run 2 (run 1 agreed). Read ceiling: 269-272 GB/s.
+PpvN: p blocks per 32 outputs, variant N of gemv8v_launch in experiments/gemv8f.cu. v5: 8 warps share 32 outputs.
+us per matrix (GB/s)
+   GDN in 8224x1024: now 39.1 (222) | P1v0 38.1 (228), P1v1 39.3 (221), P1v2 38.9 (223), P1v3 41.7 (208), P1v4 37.2 (233), P1v5 36.8 (236), P1v6 36.7 (237), P1v7 39.1 (222)
+   attn in 5120x1024: now 26.8 (202) | P1v0 25.9 (209), P1v1 27.7 (195), P1v2 26.4 (205), P1v3 29.3 (185), P1v4 25.3 (214), P1v5 24.6 (220), P1v6 25.3 (214), P1v7 25.2 (215)
+   MLP up 7168x1024: now 34.8 (217) | P1v0 33.9 (223), P1v1 35.3 (214), P1v2 34.3 (221), P1v3 36.9 (205), P1v4 33.1 (229), P1v5 32.4 (234), P1v6 32.6 (232), P1v7 34.4 (220)
+   MLP down 1024x3584: now 23.4 (162) | P1v0 38.5 (98), P1v1 47.6 (80), P1v2 25.5 (149), P1v4 20.3 (186), P1v5 19.1 (199), P2v0 28.5 (133), P2v1 20.3 (186), P2v2 20.7 (183), P2v3 17.9 (211), P4v0 20.3 (187), P4v2 18.2 (208)
+   out 1024x2048: now 14.1 (153) | P1v0 22.9 (95), P1v1 28.1 (77), P1v2 16.0 (135), P1v3 15.7 (138), P1v4 15.2 (142), P1v5 15.5 (140), P1v6 15.7 (138), P1v7 15.7 (138), P2v0 17.1 (127), P2v1 15.3 (141), P2v2 15.5 (140), P2v3 15.9 (136), P4v0 15.8 (137), P4v1 15.4 (141), P4v2 15.7 (138), P4v3 15.2 (142)
+   head 248320x1024: now 998.4 (263) | P1v0 991.4 (264), P1v1 990.0 (265), P1v2 976.9 (268), P1v3 1000.5 (262), P1v4 991.3 (265), P1v5 970.4 (270), P1v6 971.8 (270), P1v7 988.2 (265)
+(the launch from Python takes about 14-15 us, so the output projection's row shows the launch, not the kernel)
+
+Whole decode step at batch 1, speedup against the kernel in use (f: norm, residual add and swiglu fused into the matmul)
+run 1 (now 4.6290 ms)
+   1.0087x plain v5, out and down unchanged        1.0354x plain v5, down v5
+   0.9610x f 0, down v5                            1.0293x f 2, down v5
+   1.0304x f 3, down v5                            1.0441x f 3, out v5, down v5
+   1.0267x f 3, down P2v3                          1.0415x f 3, out v5, down P2v3
+   1.0376x f 3, out and down P2v3                  1.0356x f 3, out P2v3, down P4v2
+run 2
+   1.0335x plain v5, down v5                       1.0457x plain v5, out v5, down v5 (4.1287 ms)
+   1.0540x f 3, out v5, down v5 (4.0967 ms)        1.0367x plain v6, out v6, down v5
+   1.0168x plain v7, out v5, down v5               1.0163x plain v7, out v7, down v5

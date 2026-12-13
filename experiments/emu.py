@@ -37,7 +37,7 @@ def _launches(src):
 def build(*files, flags=()):
     src = "\n".join(open(f, encoding="utf8").read() for f in files)
     src = re.sub(r"#include <cuda\w*\.h>", "", src)
-    src = re.sub(r"extern __shared__ float (\w+)\[\];", r"float* \1 = (float*)emu_shared;", src)
+    src = re.sub(r"extern __shared__ (\w+) (\w+)\[\];", r"\1* \2 = (\1*)emu_shared;", src)
     src = _launches(src)
     src = src.replace('extern "C" int', 'extern "C" __declspec(dllexport) int')
     src = '#include "emu.h"\n' + src
