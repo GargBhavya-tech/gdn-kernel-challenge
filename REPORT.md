@@ -43,6 +43,25 @@ Memory stress test with the final setting (batch >= 2): bytes kept after deletin
 plain PyTorch; 2220.6 MiB held after 20..120 random batches (no growth); 64x4096+256 peaks at 10.37 GiB. Prefill off the
 published scenarios: 2x2048 8.08x, 3x333 8.18x, 4x512 7.51x, 16x256 8.08x, 64x33 9.17x (one sequence unchanged).
 
+## 0j. Every cuBLASLt algorithm for the fp16 matmuls: almost nothing left (`tools/bench_cublaslt.py`, Kaggle T4, 13 December)
+
+All algorithms cuBLASLt offers for the five layer shapes (30-62 each: both weight layouts, row- and column-major, fp32 and
+fp16 sums) against `x @ w`, interleaved, one weight matrix per layer. Two runs, log in `notes/results/t4_cublaslt.txt`:
+
+| layer matmuls | best with fp32 sums | best with fp16 sums |
+|---|---|---|
+| decode batch 32 (4.9 ms) | 1.055-1.056x | 1.073x |
+| prefill, 4096 rows | 1.025-1.032x | 1.011-1.029x |
+
+- fp16 sums are at most about 2.5% faster than fp32 sums, so a T4 does not run fp32 sums at half rate. Not worth
+  their 8-15 times larger error.
+- The gain at batch 32 is in two shapes: 1024x2048 (out projections) 0.029 -> 0.022 ms, the first choice for weights stored
+  [O, I], and 1024x3584 (MLP down) 0.044 -> 0.040 ms, the fourth choice for [I, O]. The others are within 4%.
+- Everything together is worth about 1.3% end to end (9.06x -> about 9.2x, computed, not measured in the model). The log's
+  decode projection assumed 7 ms of matmuls per step; these timings say 4.9 ms, which lowers it from 1.037x to about 1.027x.
+- The layer matmuls read 995 MB in 4.9 ms, about 200 GB/s. Earlier stand-alone figures (about 7 ms) probably also counted the
+  launch delay of each call.
+
 ## 0i. int8-weight GEMM on fp16 tensor cores for decode batches 3-16 (gemm8tc): adopted, all checks pass on the T4
 
 `experiments/gemm8tc.cu` (appended to `gdn_kernels.cu`): reuses the gemv8 int8 weights (no extra memory), permutes k
