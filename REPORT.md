@@ -43,6 +43,52 @@ Memory stress test with the final setting (batch >= 2): bytes kept after deletin
 plain PyTorch; 2220.6 MiB held after 20..120 random batches (no growth); 64x4096+256 peaks at 10.37 GiB. Prefill off the
 published scenarios: 2x2048 8.08x, 3x333 8.18x, 4x512 7.51x, 16x256 8.08x, 64x33 9.17x (one sequence unchanged).
 
+## 0l. Attention kernel and a wider batch-1 matmul: both adopted (Kaggle T4, 13 December)
+
+**Attention (`attn_fa`, replaces the chunked attention of 0h).** One block handles 64 queries of one head and streams the keys
+32 at a time up to the diagonal, with a running softmax in fp32 and the products on fp16 tensor cores, so the score matrix is
+never stored. It is used for every prompt length where matmuls run in fp16 on sm_75+; with native bf16, PyTorch's flash
+attention stays. Per layer it takes 3.86 ms at 1x4096 (PyTorch 8.76, chunked 6.60) and 1.34 ms at 8x512 (PyTorch 2.62). Error against fp32
+2.4-2.6e-4 (chunked 4.1-4.6e-4). Raw numbers: `notes/results/t4_attn_fa.txt`.
+
+Whole-model prefill, random order in one process, 30 rounds (`tools/ab_attn.py`), against what was used before at that length:
+
+| B x T | before | now | speedup (middle half of rounds) |
+|---|---|---|---|
+| 1 x 4096 | 284.3 ms (chunked) | 267.6 ms | 1.060x (1.058-1.066) |
+| 1 x 2048 | 142.3 (chunked) | 137.9 | 1.032x (1.027-1.038) |
+| 2 x 2048 | 259.7 (chunked) | 250.4 | 1.037x (1.023-1.045) |
+| 1 x 1024 | 73.2 (PyTorch) | 70.7 | 1.033x (1.030-1.038) |
+| 4 x 1024 | 268.6 (PyTorch) | 263.7 | 1.019x (1.013-1.027) |
+| 8 x 512 | 241.7 (PyTorch) | 239.1 | 1.011x (1.002-1.017) |
+
+- 8x512 gains 2.6 ms, not the 7.7 ms that the single layers suggest. The reason was not found. A shorter A/B (8 rounds, fixed
+  order) even showed 8x512 1.5% behind PyTorch, so that gain is small and uncertain.
+- **What made the first version slow (9.8 ms at 1x4096):** rows in shared memory were 128 and 256 words apart, so the lanes of a
+  warp hit the same bank. Rows of 132 and 264 words fixed it.
+
+**Batch 1 (`gemv8`).** All matrices now use 8 warps per 32 outputs, each warp with an eighth of the inputs, instead of one or
+four. The reads come closer to the T4's measured ceiling of 270 GB/s: GDN input 222 -> 236 GB/s, MLP down 162 -> 199, LM head 263 -> 270.
+A whole step is **1.046x faster** (4.13 ms after; `tools/bench_b1.py`, log `notes/results/t4_gemv8_split.txt`). Fusing the norm, residual add and swiglu
+into the matmuls gave another 0.8% of a step at best (about 0.2% end to end); not worth the extra kernels.
+
+**Full checks on the final code** (batch-1 audit, `gpu_audit.py`, `evaluate.py`): evaluate top-1 0.9971, KL 8.96e-4; batch-1 audit 99.27%
+in both modes (was 99.10% fp16, 99.23% bf16); odd shapes 99.42% (fp16) and 99.73% (bf16); history independence exact; only the
+known "memory released" line (cuBLAS workspace) fails.
+
+**End to end: 9.43x and 9.05x**, the same code on the two T4s of one session. The 9.05x GPU had just run 30 minutes of audits and
+was slower in both prefill scenarios, for the baseline too (baseline 2872 against 2399 ms at 1x4096).
+
+| scenario | cool GPU | GPU after the audits |
+|---|---|---|
+| prefill 1x4096 | 268.9 ms, 8.94x | 352.1 ms, 8.16x |
+| prefill 8x512 | 243.9 ms, 8.98x | 309.0 ms, 8.22x |
+| decode batch 1 | 3.95 ms, 10.25x | 3.96 ms, 10.17x |
+| decode batch 32 | 9.96 ms, 9.64x | 10.20 ms, 9.83x |
+
+Do not read 8.90x (0k) -> 9.43x as the gain of these two changes: GPUs and temperatures differ. The A/B runs above give
+about +3% end to end (1.060, 1.011 and 1.046 on three of the four scenarios).
+
 ## 0k. Output projections stored [O, I]: adopted (`tools/ab_out.py`, Kaggle T4, 13 December)
 
 The one cheap gain from 0j, in the whole model, old and new layout alternating in one process
@@ -132,9 +178,9 @@ atomics and gemv8 to batch 4: 8.99x; the per-split version: 9.13x, noise level).
 workspace (plain PyTorch control keeps the same). `robust.py`: 17,039,360 bytes kept five times (flat, as plain PyTorch),
 2222.64 MiB flat over 120 batches, 64x4096+256 finite at 10.37 GiB peak; decode B=3 10.64x, B=4 10.94x (was 8.09x), B=8 10.26x, B=16 9.77x, B=32 11.13x.
 
-## 0h. Chunked attention for long prompts: adopted from 2048 tokens (`tools/bench_attn*.py`, `tools/ab_attn.py`, Kaggle T4)
+## 0h. Chunked attention for long prompts: adopted from 2048 tokens, replaced in 0l (`tools/bench_attn*.py`, Kaggle T4)
 
-`causal_attention` in `gdn_backbone.py` (fp16 path only; GPUs with native bf16 keep PyTorch's kernel): query chunks of 256
+`causal_attention` (now in `tools/chunked_attention.py`) (fp16 path only; GPUs with native bf16 keep PyTorch's kernel): query chunks of 256
 tokens, each multiplied with the keys up to its end only (cuBLAS fp16), the 4 heads sharing a key head as one matmul,
 softmax with fp32 accumulation. Exact in fp32 against SDPA on CPU; fp16 error 4.4e-4 against SDPA's 2.5e-4.
 Stand-alone per layer: 1x4096 6.6 against 15.5 ms, 2x2048 3.4 against 4.2, 16x4096 101 against 138; slower at 512-1000.
@@ -307,7 +353,7 @@ Other ideas:
 | Parallel-in-time prefill | Numerics only | Not built; FlashQLA already does a form of it |
 | int4 LM head | Tested on the T4: 90% | **Rejected** |
 | Blockwise attention, memory preallocation | Tested on the T4 | No gain |
-| Custom attention kernel | Not built | Estimated up to 25 ms of 320, high effort |
+| Custom attention kernel | Built and adopted (0l) | 17 ms less at 1x4096 than the chunked version |
 
 ## 4. CPU experiments (`tools/cpu_accuracy.py`, raw output in `notes/results/`)
 
@@ -369,5 +415,5 @@ memory than it should and has no prefetching yet. It is wired into nothing until
 
 - The tensor-core prefill has not run on any GPU (it needs sm_80 or newer); Kaggle offers only T4s.
 - Kernel timings inside the five kernel PDFs are from the earlier T4 runs.
-- No presentation slides, megakernel, autotuner or custom attention kernel.
+- No presentation slides, megakernel or autotuner.
 - Native bf16 is untested; the CPU result above is strong evidence, not proof.
