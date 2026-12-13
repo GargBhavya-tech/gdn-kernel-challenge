@@ -1,0 +1,40 @@
+Tesla T4 (Kaggle), 13 December 2026. Attention kernel attn_fa (gdn_kernels.cu) against PyTorch's attention and the chunked one.
+
+One layer, fp16, ms (tools/bench_fa.py)
+shape     PyTorch   attn_fa   chunked
+1x64        0.138     0.063     0.291
+1x256       0.242     0.120     0.315
+1x1024      1.267     0.608     1.225
+8x512       2.621     1.338     2.277
+1x2048      3.302     1.570     2.572
+2x2048      4.276     2.050     3.288
+1x4001      8.370     3.653     7.191
+1x4096      8.756     3.864     6.600
+4x4096     35.7      16.0      24.9
+Error against fp32: attn_fa 2.4-2.6e-4, chunked 4.1-4.6e-4.
+First version, before the shared-memory rows were padded (bank conflicts): 9.8 ms at 1x4096.
+
+Whole-model prefill, variants in random order in one process, 30 rounds (tools/ab_attn.py), medians.
+Speedup = median of the per-round ratios, with the middle half. Shipped before: PyTorch below 2048 tokens, chunked from 2048.
+shape     PyTorch   chunked   attn_fa   against PyTorch           against chunked
+1x4096    299.0     284.3     267.6     1.1173 (1.1119-1.1218)    1.0600 (1.0576-1.0661)
+8x512     241.7     243.0     239.1     1.0106 (1.0022-1.0165)    1.0147 (1.0076-1.0242)
+1x2048    145.4     142.3     137.9     1.0563 (1.0476-1.0619)    1.0323 (1.0274-1.0380)
+2x2048    265.0     259.7     250.4     1.0602 (1.0489-1.0653)    1.0371 (1.0229-1.0445)
+1x1024     73.2      72.6      70.7     1.0327 (1.0299-1.0376)    1.0273 (1.0236-1.0330)
+4x1024    268.6     269.5     263.7     1.0193 (1.0131-1.0273)    1.0237 (1.0160-1.0320)
+Next token the same as PyTorch's in 17 of 17 sequences (random token ids), largest logit difference 0.144.
+
+An earlier A/B (8 rounds, fixed order) gave 1x4096 304.0 / 293.0 / 278.5 ms and 8x512 244.2 / 250.2 / 247.7 ms, so its 8x512
+median was behind PyTorch. In it one next token differed (1x2048, random ids), from both older versions; its logit gap was not logged.
+
+evaluate.py on the final code (attn_fa and the 8-warp gemv8), same session, baseline / ours in ms
+scenario             GPU 0, after 30 min of audits     GPU 1, cool
+prefill 1x4096       2872.41 / 352.07   8.16x          2399.34 / 268.90   8.94x
+prefill 8x512        2543.08 / 308.98   8.22x          2184.67 / 243.92   8.98x
+decode batch 1         40.52 /   3.96  10.17x            40.56 /   3.95  10.25x
+decode batch 32       100.38 /  10.20   9.83x            95.95 /   9.96   9.64x
+end to end                              9.05x                             9.43x
+kernels: conv1d_prefill 25.11x / 25.09x, conv1d_decode 6.38x / 6.36x, gdn_prefill 7.28x / 7.52x, gdn_decode 5.29x / 5.27x,
+gated_rmsnorm 8.03x / 8.02x. Both runs: top-1 0.9971, mean KL 8.96e-4.
+Batch-1 audit: 99.27% of 7,680 (fp16) and 99.27% (forced bf16). Odd shapes: 99.42% and 99.73% of 2,253.

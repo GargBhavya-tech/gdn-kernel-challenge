@@ -3,14 +3,14 @@
 import statistics
 import sys
 
-sys.path[:0] = [".", "my_submission"]
+sys.path[:0] = [".", "tools", "my_submission"]
 import torch
 import torch.nn.functional as F
 
 from gdnbench import load_submission
 
 load_submission("my_submission")
-import gdn_backbone as BB
+import chunked_attention as BB
 
 
 def ms(fn, n=10):

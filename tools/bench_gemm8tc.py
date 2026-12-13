@@ -14,7 +14,7 @@ from gdnbench.cuda import load_cuda
 
 src = open("my_submission/gdn_backbone.py").read()
 ns = {"torch": torch, "BF16": torch.bfloat16}
-exec(src[src.index("def _quantize"):src.index("class _State")].split("\nATTN_CHUNK")[0], ns)
+exec(src[src.index("def _quantize"):src.index("class _State")], ns)
 tmp = tempfile.mkdtemp()
 p = os.path.join(tmp, "g8.cu")
 open(p, "w").write(open("my_submission/gdn_kernels.cu").read())

@@ -1,18 +1,18 @@
 #!/usr/bin/env python3
-"""causal_attention (gdn_backbone.py) against PyTorch's scaled_dot_product_attention in fp16: time per layer and error
+"""causal_attention (chunked_attention.py, replaced by attn_fa) against PyTorch's scaled_dot_product_attention in fp16: time per layer and error
 against an fp32 reference, at the model's attention shape (8 heads, 2 key heads, head size 256). Run from the project
 root on a GPU."""
 import statistics
 import sys
 
-sys.path[:0] = [".", "my_submission"]
+sys.path[:0] = [".", "tools", "my_submission"]
 import torch
 import torch.nn.functional as F
 
 from gdnbench import load_submission
 
 load_submission("my_submission")
-from gdn_backbone import causal_attention
+from chunked_attention import causal_attention
 
 
 def ms(fn, n=10):

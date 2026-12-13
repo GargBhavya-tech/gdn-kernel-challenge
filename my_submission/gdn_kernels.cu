@@ -1411,3 +1411,142 @@ extern "C" int gemm8tc_launch(const void* q, const void* s, const void* x, void*
 #undef G8
     return (int)cudaGetLastError();
 }
+
+// ===== causal attention for prompts on fp16 tensor cores (mma m16n8k8, sm_75) =====
+// q, out [B*8, T, 256]; kc, vc [B*2, cap, 256] in fp16; heads 0-3 of a sequence use key head 0, heads 4-7 key head 1.
+// One block: FA_M query tokens of one head against all keys up to the diagonal, FA_N at a time. Scores never leave the
+// chip: the softmax is computed on the fly (running row maximum and sum, fp32), as in FlashAttention. Eight warps: 16
+// queries x half of the 256 channels each. The two halves of a score are added through shared memory; then each warp
+// multiplies the probabilities with its half of the values. The next keys and values are requested before the current
+// ones are used. Longest blocks first.
+// Row strides in shared memory are padded so that the 32 threads of a warp always hit 32 different banks.
+constexpr int FA_KS = 132, FA_VS = 264, FA_SH = (32 * FA_KS + 16 * FA_VS + 8 * 16 * 32) * 4;   // words per row; bytes
+constexpr int FA_M = 64, FA_N = 32, FA_H = 8, FA_KV = 2;
+
+__global__ void attn_fa_kernel(const u32* __restrict__ q, const uint4* __restrict__ kc, const uint4* __restrict__ vc,
+                               u32* __restrict__ out, int B, int T, int cap) {
+    extern __shared__ uint4 fa_sh[];
+    u32* sk = (u32*)fa_sh;                          // keys [token][256 fp16]
+    u32* sv = sk + FA_N * FA_KS;                    // values [token pair][channel]
+    float* ex = (float*)(sv + FA_N / 2 * FA_VS);    // partial scores [warp][16][lane]
+    const int t = threadIdx.x, lane = t & 31, wp = t >> 5, g = lane >> 2, c = lane & 3;
+    const int heads = B * FA_H, hd = blockIdx.x % heads, nq = (T + FA_M - 1) / FA_M;
+    const int q0 = (nq - 1 - (int)blockIdx.x / heads) * FA_M, r0 = q0 + (wp & 3) * 16 + g, r1 = r0 + 8, hf = wp >> 2;
+    const size_t kh = (size_t)(hd / FA_H * FA_KV + hd % FA_H / (FA_H / FA_KV)) * cap;
+    const uint4 *kp = kc + kh * 32 + lane, *vp = vc + kh * 32 + lane;
+    u32 qa[16][2];
+    {
+        const u32* qp = q + (size_t)hd * T * 128 + hf * 64 + c;
+#pragma unroll
+        for (int k = 0; k < 16; ++k) {
+            qa[k][0] = r0 < T ? qp[(size_t)r0 * 128 + k * 4] : 0u;
+            qa[k][1] = r1 < T ? qp[(size_t)r1 * 128 + k * 4] : 0u;
+        }
+    }
+    const int ke = (min(q0 + FA_M, T) + FA_N - 1) / FA_N;
+    float O[16][4], mx0 = -1e30f, mx1 = -1e30f, l0 = 0.f, l1 = 0.f;
+#pragma unroll
+    for (int n = 0; n < 16; ++n)
+#pragma unroll
+        for (int i = 0; i < 4; ++i) O[n][i] = 0.f;
+    uint4 kn[4], vn[4];
+#pragma unroll
+    for (int i = 0; i < 4; ++i) {
+        kn[i] = kp[(size_t)min(i * 8 + wp, T - 1) * 32];
+        vn[i] = vp[(size_t)min((i / 2 * 8 + wp) * 2 + (i & 1), T - 1) * 32];
+    }
+    for (int j = 0; j < ke; ++j) {
+#pragma unroll
+        for (int i = 0; i < 4; ++i) *(uint4*)(sk + (i * 8 + wp) * FA_KS + lane * 4) = kn[i];
+#pragma unroll
+        for (int i = 0; i < 2; ++i) {
+            u32* d = sv + (i * 8 + wp) * FA_VS + lane * 8;
+            const uint4 a = vn[2 * i], b = vn[2 * i + 1];
+            d[0] = (a.x & 0xffffu) | (b.x << 16); d[1] = (a.x >> 16) | (b.x & 0xffff0000u);
+            d[2] = (a.y & 0xffffu) | (b.y << 16); d[3] = (a.y >> 16) | (b.y & 0xffff0000u);
+            d[4] = (a.z & 0xffffu) | (b.z << 16); d[5] = (a.z >> 16) | (b.z & 0xffff0000u);
+            d[6] = (a.w & 0xffffu) | (b.w << 16); d[7] = (a.w >> 16) | (b.w & 0xffff0000u);
+        }
+        __syncthreads();
+        if (j + 1 < ke) {
+            const int t0 = (j + 1) * FA_N;
+#pragma unroll
+            for (int i = 0; i < 4; ++i) {
+                kn[i] = kp[(size_t)min(t0 + i * 8 + wp, T - 1) * 32];
+                vn[i] = vp[(size_t)min(t0 + (i / 2 * 8 + wp) * 2 + (i & 1), T - 1) * 32];
+            }
+        }
+        float s[4][4];
+#pragma unroll
+        for (int n = 0; n < 4; ++n) {
+#pragma unroll
+            for (int i = 0; i < 4; ++i) s[n][i] = 0.f;
+            const u32* b = sk + (n * 8 + g) * FA_KS + hf * 64 + c;
+#pragma unroll
+            for (int k = 0; k < 16; ++k) mma_k8(s[n], qa[k][0], qa[k][1], b[k * 4]);
+#pragma unroll
+            for (int i = 0; i < 4; ++i) ex[(wp * 16 + n * 4 + i) * 32 + lane] = s[n][i];
+        }
+        __syncthreads();
+        const bool diag = (j + 1) * FA_N > q0;
+        float m0 = -1e30f, m1 = -1e30f;
+#pragma unroll
+        for (int n = 0; n < 4; ++n) {
+            const int col = j * FA_N + n * 8 + c * 2;
+#pragma unroll
+            for (int i = 0; i < 4; ++i) {
+                s[n][i] = (s[n][i] + ex[((wp ^ 4) * 16 + n * 4 + i) * 32 + lane]) * 0.0625f;          // 256^-0.5
+                if (diag && col + (i & 1) > (i < 2 ? r0 : r1)) s[n][i] = -1e30f;
+            }
+            m0 = fmaxf(m0, fmaxf(s[n][0], s[n][1]));
+            m1 = fmaxf(m1, fmaxf(s[n][2], s[n][3]));
+        }
+#pragma unroll
+        for (int o = 1; o < 4; o *= 2) {
+            m0 = fmaxf(m0, __shfl_xor_sync(0xffffffffu, m0, o));
+            m1 = fmaxf(m1, __shfl_xor_sync(0xffffffffu, m1, o));
+        }
+        m0 = fmaxf(m0, mx0);
+        m1 = fmaxf(m1, mx1);
+        if (m0 != mx0 || m1 != mx1) {
+            const float f0 = __expf(mx0 - m0), f1 = __expf(mx1 - m1);
+            l0 *= f0; l1 *= f1;
+#pragma unroll
+            for (int n = 0; n < 16; ++n) { O[n][0] *= f0; O[n][1] *= f0; O[n][2] *= f1; O[n][3] *= f1; }
+            mx0 = m0; mx1 = m1;
+        }
+        u32 pa[4][2];
+#pragma unroll
+        for (int n = 0; n < 4; ++n) {
+            const float a = __expf(s[n][0] - m0), b = __expf(s[n][1] - m0), d = __expf(s[n][2] - m1), e = __expf(s[n][3] - m1);
+            l0 += a + b; l1 += d + e;
+            pa[n][0] = packh(a, b);
+            pa[n][1] = packh(d, e);
+        }
+#pragma unroll
+        for (int n = 0; n < 16; ++n)
+#pragma unroll
+            for (int k = 0; k < 4; ++k) mma_k8(O[n], pa[k][0], pa[k][1], sv[(k * 4 + c) * FA_VS + hf * 128 + n * 8 + g]);
+        __syncthreads();
+    }
+#pragma unroll
+    for (int o = 1; o < 4; o *= 2) {
+        l0 += __shfl_xor_sync(0xffffffffu, l0, o);
+        l1 += __shfl_xor_sync(0xffffffffu, l1, o);
+    }
+    l0 = 1.f / l0; l1 = 1.f / l1;
+    u32* op = out + (size_t)hd * T * 128 + hf * 64 + c;
+#pragma unroll
+    for (int n = 0; n < 16; ++n) {
+        if (r0 < T) op[(size_t)r0 * 128 + n * 4] = packh(O[n][0] * l0, O[n][1] * l0);
+        if (r1 < T) op[(size_t)r1 * 128 + n * 4] = packh(O[n][2] * l1, O[n][3] * l1);
+    }
+}
+
+extern "C" int attn_fa_launch(const void* q, const void* kc, const void* vc, void* out, int B, int T, int cap, void* stream) {
+    static const int once = (int)cudaFuncSetAttribute(attn_fa_kernel, cudaFuncAttributeMaxDynamicSharedMemorySize, FA_SH);
+    if (once) return once;
+    attn_fa_kernel<<<(T + FA_M - 1) / FA_M * B * FA_H, 256, FA_SH, (cudaStream_t)stream>>>((const u32*)q, (const uint4*)kc,
+                                                                                    (const uint4*)vc, (u32*)out, B, T, cap);
+    return (int)cudaGetLastError();
+}
