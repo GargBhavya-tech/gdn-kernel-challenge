@@ -43,6 +43,25 @@ Memory stress test with the final setting (batch >= 2): bytes kept after deletin
 plain PyTorch; 2220.6 MiB held after 20..120 random batches (no growth); 64x4096+256 peaks at 10.37 GiB. Prefill off the
 published scenarios: 2x2048 8.08x, 3x333 8.18x, 4x512 7.51x, 16x256 8.08x, 64x33 9.17x (one sequence unchanged).
 
+## 0k. Output projections stored [O, I]: adopted (`tools/ab_out.py`, Kaggle T4, 13 December)
+
+The one cheap gain from 0j, in the whole model, old and new layout alternating in one process
+(log: `notes/results/t4_out_layout.txt`):
+
+| scenario | [I, O] | [O, I] | speedup |
+|---|---|---|---|
+| decode batch 32 | 9.616 ms | 9.477 ms | 1.013x (middle half of 20 rounds 1.013-1.014) |
+| decode batch 17 | 8.280 ms | 8.171 ms | 1.011x |
+| decode batch 64 | 14.160 ms | 14.215 ms | 0.996x |
+| decode batch 1, 8; prefill 1x4096, 8x512 | | | no change |
+
+- Worth about 0.3% end to end. The top-1 token was the same in every comparison. No extra memory.
+- All checks pass (`tools/run_checks.sh`): evaluate top-1 0.9965, KL 8.96e-4; batch-1 audit 99.10% (fp16) and 99.23% (bf16);
+  odd shapes 99.29% and 99.78%; history independence exact; only the known "memory released" line (cuBLAS workspace) fails.
+- **This full run scored 8.90x, below the earlier 9.06x, although our times were equal or lower in all four scenarios**: 321.24,
+  266.18, 4.20 and 9.95 ms against 330.87, 268.43, 4.21 and 10.12. The baseline ran faster this time (decode batch 1: 37.99 against
+  41.06 ms). The score moves by about 2% between sessions, so a change of this size only shows in an A/B test.
+
 ## 0j. Every cuBLASLt algorithm for the fp16 matmuls: almost nothing left (`tools/bench_cublaslt.py`, Kaggle T4, 13 December)
 
 All algorithms cuBLASLt offers for the five layer shapes (30-62 each: both weight layouts, row- and column-major, fp32 and

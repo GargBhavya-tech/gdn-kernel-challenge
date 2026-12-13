@@ -1,0 +1,77 @@
+Output projections stored [O, I], Kaggle T4, 13 December 2026
+
+== tools/ab_out.py
+Tesla T4
+   decode B=32: [I,O] 9.616 ms | [O,I] 9.477 ms | 1.0134x (middle half 1.0128-1.0143) | top-1 equal 1.000, largest logit difference 2.6e-01
+   decode B=64: [I,O] 14.160 ms | [O,I] 14.215 ms | 0.9961x (middle half 0.9953-0.9978) | top-1 equal 1.000, largest logit difference 2.4e-01
+   decode B=17: [I,O] 8.280 ms | [O,I] 8.171 ms | 1.0106x (middle half 1.0087-1.0127) | top-1 equal 1.000, largest logit difference 2.0e-01
+   decode B=8: [I,O] 5.676 ms | [O,I] 5.681 ms | 1.0000x (middle half 0.9985-1.0009) | top-1 equal 1.000, largest logit difference 0.0e+00
+   decode B=1: [I,O] 4.300 ms | [O,I] 4.301 ms | 1.0002x (middle half 0.9992-1.0012) | top-1 equal 1.000, largest logit difference 1.3e-01
+   prefill 1x4096: [I,O] 326.810 ms | [O,I] 326.809 ms | 0.9986x (middle half 0.9904-1.0062) | top-1 equal 1.000, largest logit difference 0.0e+00
+   prefill 8x512: [I,O] 271.756 ms | [O,I] 271.383 ms | 0.9995x (middle half 0.9979-1.0038) | top-1 equal 1.000, largest logit difference 0.0e+00
+
+== tools/run_checks.sh
+== batch 1, bf16
+Tesla T4 matmul dtype torch.bfloat16
+B=1 T=1      top1 0.9902 (15 of 1536 wrong) KL 1.22e-03 max 1.56e-02
+B=1 T=3      top1 0.9941 (9 of 1536 wrong) KL 1.16e-03 max 1.28e-02
+B=1 T=64     top1 0.9928 (11 of 1536 wrong) KL 1.09e-03 max 3.70e-02
+B=1 T=512    top1 0.9909 (14 of 1536 wrong) KL 1.07e-03 max 3.00e-02
+B=1 T=2048   top1 0.9935 (10 of 1536 wrong) KL 9.96e-04 max 1.48e-02
+B=2 T=256    top1 0.9922 (16 of 2048 wrong) KL 1.14e-03 max 9.58e-02
+all B=1      top1 0.9923 (59 of 7680 wrong)
+== batch 1, default
+Tesla T4 matmul dtype torch.float16
+B=1 T=1      top1 0.9889 (17 of 1536 wrong) KL 1.17e-03 max 1.80e-02
+B=1 T=3      top1 0.9889 (17 of 1536 wrong) KL 1.13e-03 max 1.51e-02
+B=1 T=64     top1 0.9928 (11 of 1536 wrong) KL 1.08e-03 max 2.74e-02
+B=1 T=512    top1 0.9922 (12 of 1536 wrong) KL 1.04e-03 max 1.97e-02
+B=1 T=2048   top1 0.9922 (12 of 1536 wrong) KL 9.48e-04 max 7.97e-03
+B=2 T=256    top1 0.9937 (13 of 2048 wrong) KL 1.07e-03 max 2.95e-02
+all B=1      top1 0.9910 (69 of 7680 wrong)
+== audit, bf16
+[ok] clean build  27.5 s
+[FAIL] memory released  8519680 bytes left after deleting the backbone
+[ok] backbone, all odd shapes  top-1 0.9978 of 2253, KL mean 6.6e-04 max 7.3e-03
+[ok] history independence  largest logit difference 0.00e+00 
+FAILED: memory released
+== audit, default
+[ok] clean build  27.5 s
+[FAIL] memory released  8519680 bytes left after deleting the backbone
+[ok] backbone, all odd shapes  top-1 0.9929 of 2253, KL mean 6.5e-04 max 7.0e-03
+[ok] history independence  largest logit difference 0.00e+00 
+FAILED: memory released
+== evaluate
+[e2e] correctness: top-1 agreement (tie-aware) 0.9965 over 1712 positions (6 mismatches; strict 0.9708), KL mean 8.96e-04 -> PASS (limits: top-1 >= 0.98, KL <= 1e-02)
+[e2e] prefill_b1_t4096   baseline   2646.74 ms   submission    321.24 ms     8.22x
+[e2e] prefill_b8_t512    baseline   2325.70 ms   submission    266.18 ms     8.73x
+[e2e] decode_b1_ctx512   baseline     37.99 ms   submission      4.20 ms     9.04x
+[e2e] decode_b32_ctx256  baseline     96.39 ms   submission      9.95 ms     9.67x
+[conv1d_prefill] correctness: 10/10 cases passed
+[conv1d_prefill]    1x4096: baseline   11.8743 ms   submission    0.4777 ms     24.86x
+[conv1d_prefill]    4x2048: baseline   23.5888 ms   submission    0.9380 ms     25.15x
+[conv1d_prefill]   1x16384: baseline   47.1433 ms   submission    1.8644 ms     25.29x
+[conv1d_decode] correctness: 11/11 cases passed
+[conv1d_decode]         1: baseline    0.0266 ms   submission    0.0054 ms      4.95x
+[conv1d_decode]        32: baseline    0.1242 ms   submission    0.0190 ms      6.53x
+[conv1d_decode]       256: baseline    1.1068 ms   submission    0.1393 ms      7.95x
+[gdn_prefill] correctness: 10/10 cases passed
+[gdn_prefill]    1x4096: baseline   20.2290 ms   submission    2.8961 ms      6.98x
+[gdn_prefill]    4x2048: baseline   37.3189 ms   submission    4.5793 ms      8.15x
+[gdn_prefill]   1x16384: baseline   84.6764 ms   submission   11.9956 ms      7.06x
+[gdn_decode] correctness: 11/11 cases passed
+[gdn_decode]         1: baseline    0.0897 ms   submission    0.0122 ms      7.37x
+[gdn_decode]        32: baseline    1.4897 ms   submission    0.3259 ms      4.57x
+[gdn_decode]       256: baseline   11.3436 ms   submission    2.5407 ms      4.46x
+[gated_rmsnorm] correctness: 16/16 cases passed
+[gated_rmsnorm]        16: baseline    0.0318 ms   submission    0.0053 ms      5.99x
+[gated_rmsnorm]      4096: baseline    0.1073 ms   submission    0.0184 ms      5.82x
+[gated_rmsnorm]     65536: baseline    2.3896 ms   submission    0.2210 ms     10.81x
+[gated_rmsnorm]    262144: baseline    9.3901 ms   submission    0.8558 ms     10.97x
+conv1d_prefill  correct          25.10x
+conv1d_decode   correct           6.36x
+gdn_prefill     correct           7.38x
+gdn_decode      correct           5.32x
+gated_rmsnorm   correct           8.02x
+end-to-end      correct           8.90x   (geometric mean of 4 scenarios)
+CHECKSDONE

@@ -95,6 +95,10 @@ class Backbone:
             # 11.1 ms for all matmuls of a batch-32 step)
             return torch.cat([W.pop(f"{prefix}{n}.weight") for n in names]).to(self.mm).t().contiguous()
 
+        def out_proj(name):
+            # stored [O, I]: for this shape (1024 x 2048) that order is the faster one (T4, batch 32: 0.022 against 0.029 ms)
+            return W.pop(name).to(self.mm).contiguous()
+
         def norm(name):
             return W.pop(name).to(BF16).contiguous()
 
@@ -107,16 +111,17 @@ class Backbone:
                      mlp=fused(p + "mlp.", ("gate_proj", "up_proj")), down=fused(p + "mlp.", ("down_proj",)))
             if L["gdn"]:
                 q = p + "linear_attn."
-                L.update(proj=fused(q, ("in_proj_qkv", "in_proj_z", "in_proj_a", "in_proj_b")), out=fused(q, ("out_proj",)),
+                L.update(proj=fused(q, ("in_proj_qkv", "in_proj_z", "in_proj_a", "in_proj_b")), out=out_proj(q + "out_proj.weight"),
                          conv_w=W.pop(q + "conv1d.weight").squeeze(1).contiguous(),
                          A_log=W.pop(q + "A_log").float().contiguous(), dt_bias=W.pop(q + "dt_bias").float().contiguous(),
                          norm_w=W.pop(q + "norm.weight").float().contiguous())
             else:
                 q = p + "self_attn."
-                L.update(proj=fused(q, ("q_proj", "k_proj", "v_proj")), out=fused(q, ("o_proj",)),
+                L.update(proj=fused(q, ("q_proj", "k_proj", "v_proj")), out=out_proj(q + "o_proj.weight"),
                          q_norm=norm(q + "q_norm.weight"), k_norm=norm(q + "k_norm.weight"))
             self.layers.append(L)
-        self.q8 = {id(w): _quantize(w.t().contiguous()) for L in self.layers for w in (L["proj"], L["out"], L["mlp"], L["down"])}
+        self.q8 = {id(w): _quantize(w.t().contiguous()) for L in self.layers for w in (L["proj"], L["mlp"], L["down"])}
+        self.q8.update({id(L["out"]): _quantize(L["out"]) for L in self.layers})
         self.q8[id(self.embed)] = _quantize(self.embed.t().contiguous())          # for the LM head
         dev0 = self.embed.device                 # gemm8tc scratch: 64-bit partial sums and counters, left zero by every call
         self.g8ws = torch.zeros(64 * 8224, dtype=torch.float32, device=dev0)
@@ -134,18 +139,21 @@ class Backbone:
 
     # ------------------------------------------------------------------ building blocks
     def _linear(self, x, w):
-        """x [.., I] @ w, w stored [I, O]. Decode inputs are [B, I]: small batches use the int8 copy of w."""
+        """The matmul of x [.., I] with a weight stored [I, O], or [O, I] for the output projections (no weight is square, so
+        the shape tells which). Decode inputs are [B, I]: small batches use the int8 copy of w."""
+        oi = w.shape[1] == x.shape[-1]
+        O = w.shape[0] if oi else w.shape[1]
         B = x.shape[0] if x.dim() == 2 else 1 << 30
         tc = B <= TC8_MAX_B or (w is self.embed and B <= TC8_HEAD_MAX_B)
         if B > Q8_MAX_B and not tc:
-            return x @ w
+            return F.linear(x, w) if oi else x @ w
         q, s = self.q8[id(w)]
-        y = torch.empty(x.shape[0], w.shape[1], dtype=x.dtype, device=x.device)
+        y = torch.empty(x.shape[0], O, dtype=x.dtype, device=x.device)
         if B > Q8_MAX_B:
             G.gemm8tc(q.data_ptr(), s.data_ptr(), x.data_ptr(), y.data_ptr(), self.g8ws.data_ptr(), self.g8cnt.data_ptr(),
-                      x.shape[1], w.shape[1], B, int(x.dtype == torch.float16), self.g8ws.numel())
+                      x.shape[1], O, B, int(x.dtype == torch.float16), self.g8ws.numel())
             return y
-        G.gemv8(q.data_ptr(), s.data_ptr(), x.data_ptr(), y.data_ptr(), x.shape[1], w.shape[1], x.shape[0], int(x.dtype == torch.float16))
+        G.gemv8(q.data_ptr(), s.data_ptr(), x.data_ptr(), y.data_ptr(), x.shape[1], O, x.shape[0], int(x.dtype == torch.float16))
         return y
 
     def _embed(self, ids):
