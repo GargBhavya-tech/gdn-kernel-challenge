@@ -13,6 +13,7 @@
 
 #define __device__
 #define __global__ static
+#define __launch_bounds__(...)
 #define __forceinline__ inline
 #define __restrict__ __restrict
 #define __shared__ static
@@ -54,6 +55,8 @@ static __nv_bfloat16 __float2bfloat16(float f) {
     return {(unsigned short)((b + 0x7fffu + ((b >> 16) & 1u)) >> 16)};
 }
 static unsigned short __bfloat16_as_ushort(__nv_bfloat16 x) { return x.v; }
+struct __nv_bfloat162 { __nv_bfloat16 x, y; };
+static __nv_bfloat162 __floats2bfloat162_rn(float a, float b) { return {__float2bfloat16(a), __float2bfloat16(b)}; }
 static float rsqrtf(float x) { return 1.f / sqrtf(x); }
 static float __fdividef(float a, float b) { return a / b; }
 static float __expf(float x) { return expf(x); }
@@ -113,6 +116,14 @@ static void __syncthreads() {
     const int t = emu_cur;
     emu_wait[t] = true;
     while (emu_wait[t]) emu_yield();
+}
+
+static void __syncwarp() { emu_yield(); }        // lanes of a warp run in lockstep between yields
+static unsigned __byte_perm(unsigned x, unsigned y, unsigned s) {
+    const unsigned long long v = ((unsigned long long)y << 32) | x;
+    unsigned r = 0;
+    for (int i = 0; i < 4; ++i) r |= (unsigned)((v >> (8 * ((s >> (4 * i)) & 7))) & 0xff) << (8 * i);
+    return r;
 }
 
 template <class T> static T __shfl_xor_sync(unsigned, T val, int off) {
