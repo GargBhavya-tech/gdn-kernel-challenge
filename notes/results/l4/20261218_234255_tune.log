@@ -1,0 +1,25 @@
+_Z15gdn_pipe_kernelILi4ELi8ELi0EEvPK5uint4PKtS4_PKfS6_PfPS0_iiii instructions 1944, spills 0, shared 314, mma 60
+_Z15gdn_pipe_kernelILi4ELi8ELi1EEvPK5uint4PKtS4_PKfS6_PfPS0_iiii instructions 2272, spills 0, shared 314, mma 120
+_Z15gdn_pipe_kernelILi8ELi4ELi0EEvPK5uint4PKtS4_PKfS6_PfPS0_iiii instructions 2168, spills 0, shared 341, mma 60
+_Z15gdn_pipe_kernelILi8ELi4ELi1EEvPK5uint4PKtS4_PKfS6_PfPS0_iiii instructions 2568, spills 0, shared 341, mma 120
+1x16384 1605 MHz, 6251 MHz, 69.96 W, 72.16
+  base                   vt8b 2.876  vt8h 3.247  vt4b 1.926  vt4h 2.152
+  no inverse             vt8b 2.809  vt8h 3.116  vt4b 1.807  vt4h 1.993
+  no L                   vt8b 2.794  vt8h 3.106  vt4b 1.734  vt4h 1.955
+  no Qd                  vt8b 2.952  vt8h 3.215  vt4b 1.881  vt4h 2.165
+  no scalars             vt8b 2.965  vt8h 3.271  vt4b 1.875  vt4h 2.159
+  no a, b                vt8b 2.962  vt8h 3.334  vt4b 1.818  vt4h 2.070
+  no gram                vt8b 2.457  vt8h 2.758  vt4b 1.694  vt4h 1.886
+  no |q|^2               vt8b 2.725  vt8h 3.070  vt4b 1.812  vt4h 2.062
+  no helper work         vt8b 2.151  vt8h 2.296  vt4b 1.315  vt4h 1.630
+64x512 975 MHz, 6251 MHz, 72.57 W, 71.91
+  base                   vt8b 2.743  vt8h 3.057  vt4b 3.620  vt4h 4.000
+  no inverse             vt8b 2.661  vt8h 2.893  vt4b 3.413  vt4h 3.736
+  no L                   vt8b 2.661  vt8h 2.962  vt4b 3.305  vt4h 3.675
+  no Qd                  vt8b 2.877  vt8h 2.992  vt4b 3.562  vt4h 4.051
+  no scalars             vt8b 2.809  vt8h 3.126  vt4b 3.562  vt4h 4.023
+  no a, b                vt8b 2.826  vt8h 3.094  vt4b 3.518  vt4h 3.870
+  no gram                vt8b 2.475  vt8h 2.660  vt4b 3.214  vt4h 3.604
+  no |q|^2               vt8b 2.629  vt8h 2.877  vt4b 3.388  vt4h 3.911
+  no helper work         vt8b 2.535  vt8h 2.420  vt4b 2.517  vt4h 3.017
+TUNEDONE

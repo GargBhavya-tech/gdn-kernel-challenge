@@ -1,0 +1,16 @@
+NVIDIA L4 sm_89
+chunk4  correct: True  worst rel_l2: o 1.3e-04, state 1.8e-06
+tc16    correct: True  worst rel_l2: o 1.3e-03, state 4.2e-04
+pipe8   correct: True  worst rel_l2: o 1.4e-03, state 3.4e-04
+pipe4   correct: True  worst rel_l2: o 1.4e-03, state 3.4e-04
+pipe8b  correct: True  worst rel_l2: o 3.6e-03, state 2.7e-03
+pipe4b  correct: True  worst rel_l2: o 3.6e-03, state 2.7e-03
+(1, 512)    chunk4 0.204  tc16 0.144  pipe8 0.119  pipe4 0.095  pipe8b 0.111  pipe4b 0.089* ms
+(1, 4096)   chunk4 1.526  tc16 1.370  pipe8 0.798  pipe4 0.553  pipe8b 0.718  pipe4b 0.490* ms
+(1, 16384)  chunk4 7.007  tc16 6.018  pipe8 3.397  pipe4 2.300  pipe8b 3.063  pipe4b 2.026* ms
+(2, 2048)   chunk4 1.337  tc16 1.018  pipe8 0.485  pipe4 0.637  pipe8b 0.438*  pipe4b 0.578 ms
+(4, 2048)   chunk4 2.780  tc16 1.838  pipe8 1.074  pipe4 1.074  pipe8b 0.988  pipe4b 0.955* ms
+(8, 512)    chunk4 1.296  tc16 0.984  pipe8 0.446  pipe4 0.491  pipe8b 0.424*  pipe4b 0.441 ms
+(8, 4096)   chunk4 11.667  tc16 8.100  pipe8 4.039  pipe4 4.412  pipe8b 3.614*  pipe4b 3.856 ms
+(64, 512)   chunk4 12.727  tc16 6.872  pipe8 3.318  pipe4 4.500  pipe8b 3.049*  pipe4b 3.960 ms
+PIPEDONE

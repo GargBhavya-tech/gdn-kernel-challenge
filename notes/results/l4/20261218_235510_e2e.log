@@ -1,0 +1,14 @@
+evaluating: /root/handout/my_submission
+kernels provided: ['conv1d_prefill', 'conv1d_decode', 'gdn_prefill', 'gdn_decode', 'gated_rmsnorm']
+backbone: the submission`s Backbone class
+
+[e2e] correctness: top-1 agreement (tie-aware) 0.9947 over 1712 positions (9 mismatches; strict 0.9714), KL mean 9.93e-04 -> PASS (limits: top-1 >= 0.98, KL <= 1e-02)
+[e2e] prefill_b1_t4096   baseline    620.36 ms   submission    112.92 ms     5.45x
+[e2e] prefill_b8_t512    baseline    561.81 ms   submission    105.07 ms     5.32x
+[e2e] prefill_b8_t4096   baseline   4941.46 ms   submission    962.96 ms     5.13x
+[e2e] decode_b1_ctx4096  baseline     43.81 ms   submission      3.98 ms    11.07x
+[e2e] decode_b64_ctx1024 baseline     67.73 ms   submission     13.69 ms     4.96x
+
+=============================== RESULTS ===============================
+end-to-end      correct           6.06x   (geometric mean of 5 scenarios)
+report: /tmp/e2e.json   (109.2 s)

@@ -1,0 +1,10 @@
+Using the latest cached version of the dataset since Salesforce/wikitext couldn't be found on the Hugging Face Hub (offline mode is enabled).
+Found the latest cached dataset configuration 'wikitext-2-raw-v1' at /models/hf/datasets/Salesforce___wikitext/wikitext-2-raw-v1/0.0.0/b08601e04326c79dfdd32d625aee71d232d685c3 (last modified on Fri Dec 18 17:55:31 2026).
+Traceback (most recent call last):
+  File "/root/handout/tools/batch1_audit.py", line 23, in <module>
+    base, tokens = SlotBackbone(W, dims, baseline_slots()), A.long_tokens(None, 300000)
+                                                            ^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/root/handout/tools/gpu_audit.py", line 188, in long_tokens
+    ids += tk.encode("".join(ds[split]["text"])).ids if len(ids) < need else []
+           ^^^^^^^^^
+AttributeError: 'tokenizers.Tokenizer' object has no attribute 'encode'

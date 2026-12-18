@@ -3,6 +3,68 @@
 Written 1 December 2026, after the Colab GPU limit was reached. Two kinds of evidence appear below and are kept apart:
 **measured on a GPU** (Colab T4) and **checked on this PC's CPU only** (accuracy or correctness, never speed).
 
+## 0m. First runs on an L4, the scoring GPU, and a new gdn_prefill kernel (Modal, 18 December)
+
+L4 (sm_89), CUDA 13.0, torch 2.14.0, native bf16. Scored shapes from GDN_GPU_and_Scoring.pdf (`tools/l4_eval.py --quick`).
+Logs are in `notes/results/l4/`.
+
+**New kernel, `gdn_pipe_kernel`.** One block owns one head. State warps apply chunk n, helper warps compute the coefficients
+of chunk n + 1 and load chunk n + 2, all in shared memory. Inputs are read once and there is no scratch buffer. Operands are
+bf16 (`mma m16n8k16`). One sequence uses half-head blocks with eight helper warps, larger batches whole-head blocks with four.
+GPUs below sm_80 keep the older kernels, because the new one has not run on a T4.
+
+Same-run comparison, `tools/bench_pipe.py`, ms:
+
+| shape | 4-token | two-pass tensor-core | single pass | used before | change |
+|---|---|---|---|---|---|
+| 64 x 512 | 12.727 | 6.872 | **3.049** | two-pass | 2.25x |
+| 1 x 16384 | 7.007 | 6.018 | **2.026** | 4-token | 3.46x |
+| 1 x 4096 | 1.526 | 1.370 | **0.490** | 4-token | 3.11x |
+| 8 x 512 | 1.296 | 0.984 | **0.424** | two-pass | 2.32x |
+| 8 x 4096 | 11.667 | 8.100 | **3.614** | two-pass | 2.24x |
+
+Worst error over the check shapes and 18 real layers: o 3.6e-3, state 2.7e-3 (limit 1.5e-2).
+
+What each step gave (64 x 512 / 1 x 16384, best variant, ms; the GPU ran hotter in the last run, so compare ratios there):
+
+| step | 64 x 512 | 1 x 16384 |
+|---|---|---|
+| first version | 4.754 | 3.936 |
+| rows rotated by 4 words in shared memory (an operand load hit one bank eight times) | 3.146 | 2.635 |
+| Linv alone stays serial; Q K^T entries independent | 2.518 | 2.199 |
+| inverse moved to the next step's first phase, fewer square roots | 2.494 | 2.181 |
+| eight helper warps for half-head blocks | unchanged design | 2.026 (29% of the 4-token kernel, was 34%) |
+
+Tried and dropped: two tiles per block (slower everywhere), rolled loops (slower, so instruction fetch is not the limit). The
+first bf16 whole-head build failed with CUDA error 701 (too many registers for one SM); `__launch_bounds__` now prevents it.
+At 64 x 512 removing all helper work saves only about 8%, with the 72 W power limit reached.
+
+**Decode.** gemm8tc beats cuBLAS bf16 at every batch from 8 to 64 on the L4, so it is used up to 64 there (`tools/acc_tc8.py`;
+batch 64: 11.28 against 12.36 ms per step at context 256). WikiText top-1 at batches 8 to 64: 99.29%, against 99.74% with cuBLAS.
+
+**Results, all correct:**
+
+| end to end | baseline | ours | speedup |
+|---|---|---|---|
+| prefill 1 x 4096 | 620.36 ms | 112.92 ms | 5.45x |
+| prefill 8 x 512 | 561.81 | 105.07 | 5.32x |
+| prefill 8 x 4096 | 4941.46 | 962.96 | 5.13x |
+| decode B=1, context 4096 (per step) | 43.81 | 3.98 | 11.07x |
+| decode B=64, context 1024 (per step) | 67.73 | 13.69 | 4.96x |
+
+| kernel | shape | baseline ms | ours ms | speedup |
+|---|---|---|---|---|
+| gdn_prefill | 64 x 512 / 1 x 16384 | 112.987 / 92.770 | 2.643 / 1.582 | 42.75x / 58.64x |
+| gdn_decode | 512 / 64 | 22.837 / 2.791 | 4.811 / 0.602 | 4.75x / 4.64x |
+| gated_rmsnorm | 1048576 / 1024 | 37.642 / 0.0420 | 3.468 / 0.0092 | 10.85x / 4.56x |
+| conv1d_prefill | 64 x 512 / 1 x 16384 | 96.500 / 48.346 | 3.612 / 1.840 | 26.72x / 26.27x |
+| conv1d_decode | 512 / 64 | 1.567 / 0.132 | 0.276 / 0.039 | 5.69x / 3.39x |
+
+Development set top-1 99.47%, KL 9.9e-4. Batch 1 on WikiText 99.27% (56 of 7680 wrong), batch 2 98.73%, the lowest figure
+against the 98% limit. All odd shapes, memory release and history independence pass.
+
+In prefill, 60 to 68% of the GPU time is now cuBLAS matmuls; gdn_prefill is 6 to 10%.
+
 ## 0c. fp16 tensor-core gdn_prefill on the T4 (`gpu-pending`, `tools/bench_tc16.py`, Kaggle T4, 2 December)
 
 Chunks of 16 tokens, `mma.sync m16n8k8` in fp16 (sm_75 has no bf16 tensor cores). Correct everywhere: all CHECK and BENCH

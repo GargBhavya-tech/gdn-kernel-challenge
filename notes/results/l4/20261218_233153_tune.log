@@ -1,0 +1,15 @@
+1x16384 1950 MHz, 6251 MHz, 72.37 W, 54.66
+  base                   vt8b 3.099  vt8h 3.288  vt4b 2.340  vt4h 2.497  vt2b 4.042  vt2h 4.258
+  no substitution        vt8b 1.895  vt8h 1.969  vt4b 1.259  vt4h 1.388  vt2b 1.620  vt2h 1.746
+  no gram                vt8b 3.016  vt8h 3.218  vt4b 2.339  vt4h 2.553  vt2b 4.064  vt2h 4.349
+  cached loads           vt8b 3.042  vt8h 3.282  vt4b 2.344  vt4h 2.469  vt2b 4.020  vt2h 4.339
+  no output              vt8b 3.056  vt8h 3.218  vt4b 2.332  vt4h 2.443  vt2b 4.017  vt2h 4.321
+  no state update mma    vt8b 3.012  vt8h 3.258  vt4b 2.327  vt4h 2.497  vt2b 4.011  vt2h 4.324
+64x512 1395 MHz, 6251 MHz, 73.05 W, 54.25
+  base                   vt8b 2.769  vt8h 2.937  vt4b 4.181  vt4h 4.370
+  no substitution        vt8b 2.543  vt8h 2.548  vt4b 2.441  vt4h 2.624
+  no gram                vt8b 2.695  vt8h 2.869  vt4b 4.093  vt4h 4.495
+  cached loads           vt8b 2.763  vt8h 2.887  vt4b 4.159  vt4h 4.400
+  no output              vt8b 2.763  vt8h 2.941  vt4b 4.125  vt4h 4.322
+  no state update mma    vt8b 2.722  vt8h 2.855  vt4b 4.020  vt4h 4.413
+TUNEDONE

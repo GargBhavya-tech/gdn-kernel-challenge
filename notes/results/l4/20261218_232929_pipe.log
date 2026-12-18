@@ -1,0 +1,19 @@
+NVIDIA L4 sm_89
+chunk4  correct: True  worst rel_l2: o 1.3e-04, state 1.8e-06
+tc16    correct: True  worst rel_l2: o 1.3e-03, state 4.2e-04
+pipe8   correct: True  worst rel_l2: o 1.3e-03, state 4.2e-04
+pipe4   correct: True  worst rel_l2: o 1.3e-03, state 4.2e-04
+pipe2   correct: True  worst rel_l2: o 1.3e-03, state 4.2e-04
+FAIL pipe8b (1, 1) [{'error': 'raised RuntimeError: gdn_prefill_pipe: CUDA error 701', 'trace': 'Traceback (most recent call last):\n  File "/root/handout/gdnbench/kernel_bench.py", line 146, in check_case\n    outs = run_slot(fn, slot, a)\n           ^^^^^^^^^^^^^^^^^^^^^\n  File "/root/handout/gdnbench/kernel_bench.
+pipe8b  correct: False  worst rel_l2: o 0.0e+00, state 0.0e+00
+pipe4b  correct: True  worst rel_l2: o 3.3e-03, state 3.2e-03
+pipe2b  correct: True  worst rel_l2: o 3.3e-03, state 3.2e-03
+(1, 512)    chunk4 0.194  tc16 0.135  pipe8 0.134  pipe4 0.109  pipe2 0.129  pipe4b 0.104*  pipe2b 0.117 ms
+(1, 4096)   chunk4 1.454  tc16 1.318  pipe8 0.930  pipe4 0.719  pipe2 0.878  pipe4b 0.671*  pipe2b 0.780 ms
+(1, 16384)  chunk4 6.303  tc16 5.676  pipe8 3.670  pipe4 2.806  pipe2 3.491  pipe4b 2.635*  pipe2b 3.080 ms
+(2, 2048)   chunk4 1.232  tc16 0.962  pipe8 0.517*  pipe4 0.766  pipe2 0.790  pipe4b 0.716  pipe2b 0.732 ms
+(4, 2048)   chunk4 2.534  tc16 1.798  pipe8 1.178*  pipe4 1.339  pipe2 1.439  pipe4b 1.251  pipe2b 1.338 ms
+(8, 512)    chunk4 1.247  tc16 0.950  pipe8 0.521*  pipe4 0.651  pipe2 0.716  pipe4b 0.604  pipe2b 0.694 ms
+(8, 4096)   chunk4 9.828  tc16 7.394  pipe8 4.044*  pipe4 5.049  pipe2 5.878  pipe4b 4.756  pipe2b 5.225 ms
+(64, 512)   chunk4 9.888  tc16 6.332  pipe8 3.146*  pipe4 4.827  pipe2 5.636  pipe4b 4.499  pipe2b 5.111 ms
+PIPEDONE

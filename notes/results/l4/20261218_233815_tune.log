@@ -1,0 +1,21 @@
+1x16384 1830 MHz, 6251 MHz, 71.21 W, 49.16
+  base                   vt8b 2.606  vt8h 2.766  vt4b 2.063  vt4h 2.171  vt2b 3.102  vt2h 3.395
+  no inverse             vt8b 2.402  vt8h 2.754  vt4b 1.893  vt4h 2.093  vt2b 3.018  vt2h 3.332
+  no L                   vt8b 2.453  vt8h 2.717  vt4b 1.864  vt4h 2.091  vt2b 3.018  vt2h 3.348
+  no Qd                  vt8b 2.623  vt8h 2.771  vt4b 1.973  vt4h 2.130  vt2b 3.014  vt2h 3.304
+  no scalars             vt8b 2.583  vt8h 2.827  vt4b 2.023  vt4h 2.101  vt2b 3.040  vt2h 3.381
+  no a, b                vt8b 2.499  vt8h 2.799  vt4b 2.027  vt4h 2.146  vt2b 3.127  vt2h 3.292
+  no helper work         vt8b 1.892  vt8h 2.054  vt4b 1.228  vt4h 1.563  vt2b 1.237  vt2h 1.706
+  cached loads           vt8b 2.641  vt8h 2.895  vt4b 2.026  vt4h 2.143  vt2b 3.019  vt2h 3.272
+  no state update mma    vt8b 2.631  vt8h 2.748  vt4b 1.995  vt4h 2.130  vt2b 3.082  vt2h 3.358
+64x512 1140 MHz, 6251 MHz, 71.09 W, 50.00
+  base                   vt8b 2.518  vt8h 2.559  vt4b 3.641  vt4h 3.915
+  no inverse             vt8b 2.528  vt8h 2.525  vt4b 3.419  vt4h 3.736
+  no L                   vt8b 2.525  vt8h 2.557  vt4b 3.416  vt4h 3.791
+  no Qd                  vt8b 2.511  vt8h 2.577  vt4b 3.563  vt4h 3.850
+  no scalars             vt8b 2.520  vt8h 2.603  vt4b 3.612  vt4h 3.770
+  no a, b                vt8b 2.544  vt8h 2.588  vt4b 3.662  vt4h 3.853
+  no helper work         vt8b 2.548  vt8h 2.504  vt4b 2.457  vt4h 2.821
+  cached loads           vt8b 2.449  vt8h 2.629  vt4b 3.655  vt4h 3.885
+  no state update mma    vt8b 2.498  vt8h 2.529  vt4b 3.597  vt4h 3.869
+TUNEDONE

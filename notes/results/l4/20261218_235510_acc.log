@@ -1,0 +1,12 @@
+NVIDIA L4
+   decode B=8: cuBLAS 7.327, 7.328 ms | with gemm8tc 4.618, 4.615 ms
+   decode B=16: cuBLAS 8.024, 8.022 ms | with gemm8tc 5.444, 5.434 ms
+   decode B=24: cuBLAS 8.863, 8.858 ms | with gemm8tc 6.415, 6.405 ms
+   decode B=32: cuBLAS 9.584, 9.597 ms | with gemm8tc 7.331, 7.336 ms
+   decode B=48: cuBLAS 10.964, 11.004 ms | with gemm8tc 9.387, 9.457 ms
+   decode B=64: cuBLAS 12.354, 12.361 ms | with gemm8tc 11.281, 11.268 ms
+Using the latest cached version of the dataset since Salesforce/wikitext couldn't be found on the Hugging Face Hub (offline mode is enabled).
+Found the latest cached dataset configuration 'wikitext-2-raw-v1' at /models/hf/datasets/Salesforce___wikitext/wikitext-2-raw-v1/0.0.0/b08601e04326c79dfdd32d625aee71d232d685c3 (last modified on Fri Dec 18 17:55:31 2026).
+   cuBLAS, WikiText batches of 8/16/32/64: top-1 0.9974 (63 of 24064 wrong) KL 5.65e-04
+   gemm8tc, WikiText batches of 8/16/32/64: top-1 0.9929 (171 of 24064 wrong) KL 1.06e-03
+ACCDONE

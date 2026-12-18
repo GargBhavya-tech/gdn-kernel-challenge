@@ -1,0 +1,25 @@
+_Z15gdn_pipe_kernelILi2ELi0EEvPK5uint4PKtS4_PKfS6_PfPS0_iiii instructions 256, spills 0, shared 38, mma 16
+_Z15gdn_pipe_kernelILi4ELi0EEvPK5uint4PKtS4_PKfS6_PfPS0_iiii instructions 256, spills 0, shared 46, mma 17
+_Z15gdn_pipe_kernelILi8ELi0EEvPK5uint4PKtS4_PKfS6_PfPS0_iiii instructions 256, spills 0, shared 38, mma 16
+_Z15gdn_pipe_kernelILi2ELi1EEvPK5uint4PKtS4_PKfS6_PfPS0_iiii instructions 256, spills 0, shared 24, mma 17
+_Z15gdn_pipe_kernelILi4ELi1EEvPK5uint4PKtS4_PKfS6_PfPS0_iiii instructions 256, spills 0, shared 26, mma 21
+_Z15gdn_pipe_kernelILi8ELi1EEvPK5uint4PKtS4_PKfS6_PfPS0_iiii instructions 256, spills 0, shared 23, mma 16
+1x16384 1755 MHz, 6251 MHz, 71.69 W, 75.56
+  base                   vt8b 2.753  vt8h 2.993  vt4b 2.204  vt4h 2.374  vt2b 3.321  vt2h 3.669
+  rolled gram            vt8b 2.873  vt8h 3.222  vt4b 2.290  vt4h 2.502  vt2b 3.799  vt2h 3.960
+  rolled L, Qd           vt8b 2.935  vt8h 3.199  vt4b 2.351  vt4h 2.541  vt2b 3.651  vt2h 3.876
+  rolled all             vt8b 2.991  vt8h 3.441  vt4b 2.526  vt4h 2.673  vt2b 4.116  vt2h 4.262
+  gram of 16 keys        vt8b 2.376  vt8h 2.730  vt4b 1.827  vt4h 2.089  vt2b 2.942  vt2h 3.176
+  no |q|^2               vt8b 2.638  vt8h 2.922  vt4b 2.000  vt4h 2.205  vt2b 3.121  vt2h 3.417
+  no ring store          vt8b 2.802  vt8h 2.966  vt4b 2.144  vt4h 2.241  vt2b 3.321  vt2h 3.463
+  no helper work         vt8b 2.046  vt8h 2.193  vt4b 1.276  vt4h 1.635  vt2b 1.274  vt2h 1.781
+64x512 1110 MHz, 6251 MHz, 72.21 W, 75.41
+  base                   vt8b 2.601  vt8h 2.855  vt4b 4.048  vt4h 4.331
+  rolled gram            vt8b 2.705  vt8h 3.087  vt4b 4.319  vt4h 4.794
+  rolled L, Qd           vt8b 2.840  vt8h 3.015  vt4b 4.385  vt4h 4.922
+  rolled all             vt8b 2.806  vt8h 3.065  vt4b 4.636  vt4h 4.923
+  gram of 16 keys        vt8b 2.503  vt8h 2.580  vt4b 3.527  vt4h 3.812
+  no |q|^2               vt8b 2.525  vt8h 2.750  vt4b 3.699  vt4h 4.063
+  no ring store          vt8b 2.635  vt8h 2.684  vt4b 3.903  vt4h 4.185
+  no helper work         vt8b 2.544  vt8h 2.457  vt4b 2.517  vt4h 2.979
+TUNEDONE

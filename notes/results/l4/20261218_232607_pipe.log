@@ -1,0 +1,18 @@
+NVIDIA L4 sm_89
+chunk4  correct: True  worst rel_l2: o 1.3e-04, state 1.8e-06
+tc16    correct: True  worst rel_l2: o 1.3e-03, state 4.2e-04
+pipe8   correct: True  worst rel_l2: o 1.3e-03, state 4.2e-04
+pipe4   correct: True  worst rel_l2: o 1.3e-03, state 4.2e-04
+pipe2   correct: True  worst rel_l2: o 1.3e-03, state 4.2e-04
+pipe8b  correct: True  worst rel_l2: o 3.3e-03, state 3.2e-03
+pipe4b  correct: True  worst rel_l2: o 3.3e-03, state 3.2e-03
+pipe2b  correct: True  worst rel_l2: o 3.3e-03, state 3.2e-03
+(1, 512)    chunk4 0.203  tc16 0.143*  pipe8 0.215  pipe4 0.160  pipe2 0.195  pipe8b 0.212  pipe4b 0.159  pipe2b 0.188 ms
+(1, 4096)   chunk4 1.402  tc16 1.288  pipe8 1.442  pipe4 1.005  pipe2 1.291  pipe8b 1.422  pipe4b 0.995*  pipe2b 1.245 ms
+(1, 16384)  chunk4 5.960  tc16 5.531  pipe8 5.763  pipe4 3.978  pipe2 5.157  pipe8b 5.709  pipe4b 3.936*  pipe2b 4.956 ms
+(2, 2048)   chunk4 1.223  tc16 0.946  pipe8 0.806  pipe4 1.095  pipe2 1.090  pipe8b 0.787*  pipe4b 1.070  pipe2b 1.067 ms
+(4, 2048)   chunk4 2.394  tc16 1.775  pipe8 1.738  pipe4 1.789  pipe2 1.915  pipe8b 1.715*  pipe4b 1.770  pipe2b 1.870 ms
+(8, 512)    chunk4 1.110  tc16 0.899  pipe8 0.742  pipe4 0.840  pipe2 0.946  pipe8b 0.729*  pipe4b 0.831  pipe2b 0.921 ms
+(8, 4096)   chunk4 8.415  tc16 7.102  pipe8 5.780  pipe4 6.543  pipe2 7.315  pipe8b 5.769*  pipe4b 6.408  pipe2b 7.404 ms
+(64, 512)   chunk4 8.636  tc16 6.274  pipe8 4.806  pipe4 6.664  pipe2 8.234  pipe8b 4.754*  pipe4b 6.574  pipe2b 7.926 ms
+PIPEDONE
