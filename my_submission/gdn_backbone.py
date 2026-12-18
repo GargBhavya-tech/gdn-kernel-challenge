@@ -16,6 +16,8 @@ LAZY = 9                                 # pending state updates per layer (LAZY
 Q8_MAX_B = 2                             # decode batches up to this size: int8 weights with gemv8 (T4: gemm8tc wins from 3)
 TC8_MAX_B = 16                           # up to this batch, the int8 weights on tensor cores (gemm8tc) for every matmul
 TC8_HEAD_MAX_B = 32                      # and up to this one for the LM head (T4: 1.28 against 2.10 ms at batch 32)
+if torch.cuda.is_available() and torch.cuda.is_bf16_supported(including_emulation=False):
+    TC8_MAX_B = TC8_HEAD_MAX_B = 64      # L4, batch 64: 14.0 against 15.0 ms per step
 BUCKET = 64                            # cache length granularity
 ROPE_LEN = 8192
 MAX_PREFILL_TOKENS = 65536               # larger prefills run in batch slices (sequences are independent) to bound memory
