@@ -1475,6 +1475,7 @@ __global__ __launch_bounds__((VT + PH) * 32, 1) void gdn_pipe_kernel(const uint4
     const int lane = threadIdx.x & 31, w = threadIdx.x >> 5, g = lane / 4, tid = lane % 4;
     const int part = blockIdx.x % (8 / VT), bh = blockIdx.x / (8 / VT), h = bh % H, bi = bh / H;
     const bool helper = w >= VT;
+    const float rate = helper ? -expf(A_log[h]) : 0.f, dth = helper ? dt[h] : 0.f;
     const int hw = w - VT, hid = hw * 32 + lane;
     constexpr int LT = 2 * PH, NL = 16 / LT, NV = VT > PH ? VT / PH : 1;      // loading lanes per token; uint4 per lane
     const uint4* rows = qkv + (size_t)bi * T * 768 + h * 16;                  // 768 uint4 per token; q 0, k 256, v 512
@@ -1621,7 +1622,7 @@ __global__ __launch_bounds__((VT + PH) * 32, 1) void gdn_pipe_kernel(const uint4
             }
             if (hw == 3) {                                   // padding tokens: no decay, no update
                 const float av = fmt ? load1<1>((u16)la) : load1<0>((u16)la), bv = fmt ? load1<1>((u16)lb) : load1<0>((u16)lb);
-                float pre = lin ? -expf(A_log[h]) * softplus(av + dt[h]) : 0.f, tot = pre;
+                float pre = lin ? rate * softplus(av + dth) : 0.f, tot = pre;
 #pragma unroll
                 for (int off = 1; off < PT; off <<= 1) {     // prefix sum over the tokens
                     const float x = __shfl_xor_sync(0xffffffffu, tot, off);
