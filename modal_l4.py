@@ -45,6 +45,13 @@ STEPS = {
     "pipe": ("python tools/bench_pipe.py", 1200),
     # not in the default list
     "acc": ("python tools/acc_tc8.py", 1200),                                        # int8 decode against cuBLAS, batches 8 to 64
+    "probe": ("python tools/probe_ideas.py speed", 900),                              # speed limits: memory, slices, FP8
+    "probe_acc": ("python tools/probe_ideas.py prefill decode", 1500),                # accuracy with simulated number formats
+    "tune8": ("python tools/tune_gemm8tc.py", 1200),                                   # int8 decode matmul, build variants
+    "archs": ("for a in 75 80 86 89 90; do nvcc -O3 -std=c++17 -arch=sm_$a -shared -Xcompiler -fPIC -o /tmp/k$a.so"
+              " my_submission/gdn_kernels.cu 2>/tmp/e$a && echo sm_$a compiles || { echo sm_$a FAILED; cat /tmp/e$a; } & done; wait", 900),
+    "gemm88": ("python tools/bench_gemm88.py", 900),                                  # rejected int8 x int8 prefill matmul
+    "ab": ("python tools/ab_l4.py ab_old my_submission", 1800),                       # scored scenarios, old against new folder
     "tune": ("python tools/tune_pipe.py", 1200),                                     # what each part of the prefill kernel costs
     "full": ("python tools/l4_eval.py my_submission --out /tmp/full.json", 2400),     # without --quick (~8 min)
     "robust": ("python tools/robust.py", 1800),                                       # memory growth, largest case

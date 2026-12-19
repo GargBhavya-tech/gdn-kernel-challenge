@@ -33,8 +33,8 @@ print(torch.cuda.get_device_name(0), "| torch", torch.__version__, "| matmul dty
 # (Q8_MAX_B, TC8_MAX_B, TC8_HEAD_MAX_B): gemv8 up to Q8_MAX_B, gemm8tc up to TC8_MAX_B (LM head: TC8_HEAD_MAX_B), cuBLAS above
 NOW = (BB.Q8_MAX_B, BB.TC8_MAX_B, BB.TC8_HEAD_MAX_B)
 VARIANTS = {
-    1: {"now: int8 gemv8": NOW, "int8 gemm8tc": (0, 64, 64), "cuBLAS bf16": (0, 0, 0)},
-    64: {"now: cuBLAS bf16": NOW, "LM head int8 gemm8tc": (2, 16, 64), "all int8 gemm8tc": (2, 64, 64)},
+    1: {"now": NOW, "int8 gemm8tc": (0, 64, 64), "cuBLAS bf16": (0, 0, 0)},
+    64: {"now": NOW, "LM head int8 gemm8tc": (2, 16, 64), "all int8 gemm8tc": (2, 64, 64)},
 }
 
 
