@@ -52,6 +52,14 @@ STEPS = {
               " my_submission/gdn_kernels.cu 2>/tmp/e$a && echo sm_$a compiles || { echo sm_$a FAILED; cat /tmp/e$a; } & done; wait", 900),
     "gemm88": ("python tools/bench_gemm88.py", 900),                                  # rejected int8 x int8 prefill matmul
     "ab": ("python tools/ab_l4.py ab_old my_submission", 1800),                       # scored scenarios, old against new folder
+    "hard": ("python tools/hard_acc.py", 2400),                                       # hard accuracy test, cost of each approximation
+    "hard_quick": ("python tools/hard_acc.py --quick", 1500),
+    "hard_quant": ("python tools/hard_acc.py --quant", 2400),                         # ways to choose the int8 weights
+    "time3": ("python tools/time_steps.py decode prefill", 1500),                    # head rechecks; prefill settings under constant load
+    "hard_own": ("python tools/hard_acc.py --own", 1500),                            # only the submission as it is
+    "slices": ("python tools/time_steps.py slices", 900),                            # finer search of the prefill slice sizes
+    "next": ("python tools/probe_next.py power strassen", 900),                       # speed probes: power cap, Strassen
+    "next_fp8": ("python tools/probe_next.py fp8", 1200),                             # FP8 prefill, layer by layer (simulated)
     "tune": ("python tools/tune_pipe.py", 1200),                                     # what each part of the prefill kernel costs
     "full": ("python tools/l4_eval.py my_submission --out /tmp/full.json", 2400),     # without --quick (~8 min)
     "robust": ("python tools/robust.py", 1800),                                       # memory growth, largest case
