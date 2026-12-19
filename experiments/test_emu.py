@@ -68,7 +68,7 @@ if __name__ == "__main__":
     for B, T in ((1, 1), (1, 37), (2, 65)):
         x, w = torch.randn(B, T, 6144).to(BF), torch.randn(6144, 4).to(BF)
         y, st = torch.empty_like(x), torch.empty(B, 6144, 4, dtype=BF)
-        K["conv1d_prefill"](x, w, y, st, B, T, 1536, 0)
+        K["conv1d_prefill"](x, w, y, st, B, T, 1536, 0, 0)
         ry, rs = R.conv1d_prefill(x, w)
         check(f"conv1d_prefill {B}x{T} y", y, ry, 1e-2)
         check(f"conv1d_prefill {B}x{T} state", st, rs, 0)

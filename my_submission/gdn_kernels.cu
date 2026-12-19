@@ -105,7 +105,7 @@ constexpr int CONV_TT = 64, CONV_U = 8;
 
 template <int F>
 __global__ void conv1d_prefill_kernel(const u64* __restrict__ x, const uint4* __restrict__ w, u64* __restrict__ y,
-                                      uint4* __restrict__ state, int T, int xs4) {
+                                      uint4* __restrict__ state, int T, int xs4, int warm) {
     const int cg = blockIdx.x * 128 + threadIdx.x;
     const int b = blockIdx.z, ts = blockIdx.y * CONV_TT;
     const int te = min(ts + CONV_TT, T);
@@ -118,7 +118,7 @@ __global__ void conv1d_prefill_kernel(const u64* __restrict__ x, const uint4* __
                             {bf_lo(w1.z), bf_hi(w1.z), bf_lo(w1.w), bf_hi(w1.w)}};
     u64 p[CONV_U + 3];                           // p[i..i+3] are the four inputs of output i
     p[0] = p[1] = p[2] = 0;
-    if (ts > 0) {
+    if (ts > 0 || warm) {                        // warm: x continues a sequence, its last 3 inputs are in front of it
         
 #pragma unroll
         for (int i = 0; i < 3; ++i) p[i] = as_bf16<F>(xp[(size_t)(ts - 3 + i) * xs4]);
@@ -612,24 +612,157 @@ __global__ void gdn_layer_kernel(const u16* __restrict__ p, u64* __restrict__ co
     if (t < LAZY) om[idx * LAZY + t] = 0.f;
 }
 
+// One vector of 256 entries, 8 per lane, to int8 with one scale.
+__device__ __forceinline__ void kv8_store(const float* x, u64* dst, float* scale) {
+    const int lane = threadIdx.x & 31;
+    float m = 0.f;
+#pragma unroll
+    for (int i = 0; i < 8; ++i) m = fmaxf(m, fabsf(x[i]));
+#pragma unroll
+    for (int d = 16; d; d >>= 1) m = fmaxf(m, __shfl_xor_sync(0xffffffffu, m, d));
+    const float s = m * (1.f / 127.f), inv = s > 0.f ? 1.f / s : 0.f;
+    u32 o[2] = {0u, 0u};
+#pragma unroll
+    for (int i = 0; i < 8; ++i)
+        o[i >> 2] |= ((u32)__float2int_rn(fminf(fmaxf(x[i] * inv, -127.f), 127.f)) & 0xffu) << (i % 4 * 8);
+    dst[lane] = (u64)o[0] | ((u64)o[1] << 32);
+    if (lane == 0) *scale = s;
+}
+
+// Prefill keys or values [heads, T, 256] into the int8 cache [heads, cap, 256].
+template <int F>
+__global__ void kv8_pack_kernel(const u64* __restrict__ x, u64* __restrict__ c, float* __restrict__ s, int heads, int T, int cap) {
+    const int id = blockIdx.x * (blockDim.x / 32) + threadIdx.x / 32, lane = threadIdx.x & 31;
+    if (id >= heads * T) return;
+    float f[8];
+    unpack4(as_bf16<F>(x[(size_t)id * 64 + lane * 2]), f);
+    unpack4(as_bf16<F>(x[(size_t)id * 64 + lane * 2 + 1]), f + 4);
+    const size_t i = (size_t)(id / T) * cap + id % T;
+    kv8_store(f, c + i * 32, s + i);
+}
+
+// Decode attention over the int8 cache, for `heads` key heads with 4 query heads each. Blocks take A8_ROWS positions; a warp
+// loads 2 positions (512 consecutive bytes) at a time, and lane l holds channels 16 (l % 16) .. + 15 of position l / 16.
+constexpr int A8_ROWS = 128;
+__device__ __forceinline__ void i8x16(const uint4& v, float* f) {
+    const u32 w[4] = {v.x, v.y, v.z, v.w};
+#pragma unroll
+    for (int i = 0; i < 16; ++i) f[i] = (float)(signed char)(w[i >> 2] >> (i % 4 * 8));
+}
+
+template <int F>                                                     // scores q.k / 16; -inf after the current position
+__global__ void attn8_score_kernel(const u64* __restrict__ q, const uint4* __restrict__ k, const float* __restrict__ ks,
+                                   const long long* __restrict__ pos, float* __restrict__ s, int cap) {
+    const int lane = threadIdx.x & 31, c = lane & 15, h = blockIdx.x, last = (int)*pos;
+    float qf[4][16];
+#pragma unroll
+    for (int j = 0; j < 4; ++j)
+#pragma unroll
+        for (int i = 0; i < 4; ++i) {
+            const u64 v = q[((size_t)h * 4 + j) * 64 + c * 4 + i];
+            if (F) unpack4(as_bf16<1>(v), qf[j] + i * 4); else unpack4(v, qf[j] + i * 4);
+        }
+    const size_t base = (size_t)h * cap;
+    const int r1 = min((int)(blockIdx.y + 1) * A8_ROWS, cap);
+    for (int r = blockIdx.y * A8_ROWS + threadIdx.x / 32 * 2; r < r1; r += blockDim.x / 32 * 2) {
+        const int row = r + (lane >> 4);
+        float a[4] = {0.f, 0.f, 0.f, 0.f};
+        if (row <= last && row < cap) {
+            float f[16];
+            i8x16(k[(base + row) * 16 + c], f);
+#pragma unroll
+            for (int j = 0; j < 4; ++j)
+#pragma unroll
+                for (int i = 0; i < 16; ++i) a[j] += f[i] * qf[j][i];
+        }
+#pragma unroll
+        for (int j = 0; j < 4; ++j)
+#pragma unroll
+            for (int d = 8; d; d >>= 1) a[j] += __shfl_xor_sync(0xffffffffu, a[j], d);
+        if (c == 0 && row < cap) {
+            const float sc = row <= last ? ks[base + row] * 0.0625f : 0.f;
+#pragma unroll
+            for (int j = 0; j < 4; ++j) s[((size_t)h * 4 + j) * cap + row] = row <= last ? a[j] * sc : -INFINITY;
+        }
+    }
+}
+
+// Probabilities times values: each block sums its positions into part [heads][chunks][4][256], attn8_sum adds the chunks.
+__global__ void attn8_value_kernel(const float* __restrict__ p, const uint4* __restrict__ v, const float* __restrict__ vs,
+                                   const long long* __restrict__ pos, float4* __restrict__ part, int cap) {
+    __shared__ float4 sh[8][4][4][16];                                // [warp][query head][4 of 16 channels][lane]
+    const int lane = threadIdx.x & 31, wp = threadIdx.x >> 5, c = lane & 15, h = blockIdx.x, last = (int)*pos;
+    const size_t base = (size_t)h * cap;
+    const int r1 = min(min((int)(blockIdx.y + 1) * A8_ROWS, cap), last + 1);
+    float a[4][16];
+#pragma unroll
+    for (int j = 0; j < 4; ++j)
+#pragma unroll
+        for (int i = 0; i < 16; ++i) a[j][i] = 0.f;
+    for (int row = blockIdx.y * A8_ROWS + wp * 2 + (lane >> 4); row < r1; row += blockDim.x / 32 * 2) {
+        float f[16];
+        i8x16(v[(base + row) * 16 + c], f);
+        const float sc = vs[base + row];
+#pragma unroll
+        for (int j = 0; j < 4; ++j) {
+            const float w = p[((size_t)h * 4 + j) * cap + row] * sc;
+#pragma unroll
+            for (int i = 0; i < 16; ++i) a[j][i] += w * f[i];
+        }
+    }
+#pragma unroll
+    for (int j = 0; j < 4; ++j)
+#pragma unroll
+        for (int i = 0; i < 16; ++i) a[j][i] += __shfl_xor_sync(0xffffffffu, a[j][i], 16);
+    if (lane < 16)
+#pragma unroll
+        for (int j = 0; j < 4; ++j)
+#pragma unroll
+            for (int i = 0; i < 4; ++i) sh[wp][j][i][c] = make_float4(a[j][i * 4], a[j][i * 4 + 1], a[j][i * 4 + 2], a[j][i * 4 + 3]);
+    __syncthreads();
+    const int j = threadIdx.x >> 6, i = threadIdx.x & 3, e = (threadIdx.x & 63) >> 2;     // 256 threads, 4 channels each
+    float4 o = sh[0][j][i][e];
+#pragma unroll
+    for (int w = 1; w < 8; ++w) {
+        const float4 x = sh[w][j][i][e];
+        o.x += x.x; o.y += x.y; o.z += x.z; o.w += x.w;
+    }
+    const int chunks = (cap + A8_ROWS - 1) / A8_ROWS;
+    part[((size_t)h * chunks + blockIdx.y) * 256 + threadIdx.x] = o;
+}
+
+template <int F>
+__global__ void attn8_sum_kernel(const float4* __restrict__ part, u64* __restrict__ out, int chunks) {
+    float o[4] = {0.f, 0.f, 0.f, 0.f};
+    for (int c = 0; c < chunks; ++c) {
+        const float4 x = part[((size_t)blockIdx.x * chunks + c) * 256 + threadIdx.x];
+        o[0] += x.x; o[1] += x.y; o[2] += x.z; o[3] += x.w;
+    }
+    out[(size_t)blockIdx.x * 256 + threadIdx.x] = pack_mm<F>(o);
+}
+
 // Full attention, before the scores. A fused projection row is [8 x (q 256 | gate 256) | 2 x k 256 | 2 x v 256]. One warp
 // per (token, vector): q and k are RMS-normalized, their first 64 entries rotated; v is only copied. Keys and values go
 // straight to their place in the cache (cap tokens per sequence and head). pos0 == nullptr: positions start at 0.
 constexpr int AROW4 = 1280, AVEC = 12;     // u64 per fused row; 8 q + 2 k + 2 v
 __device__ __forceinline__ float rbf(float x) { return bf_lo(to_bf16(x)); }
 
-template <int F>
+// V0 = 8: only keys and values, from rows [2 x k 256 | 2 x v 256] (the last layer of a prefill).
+// C8: keys and values go into an int8 cache instead, one fp32 scale per vector (ks, vs).
+template <int F, int V0 = 0, int C8 = 0>
 __global__ void attn_qkv_kernel(const u64* __restrict__ p, const u64* __restrict__ wq, const u64* __restrict__ wk,
                                 const u64* __restrict__ cos_t, const u64* __restrict__ sin_t,
                                 const long long* __restrict__ pos0, u64* __restrict__ q, u64* __restrict__ kc,
-                                u64* __restrict__ vc, int T, int cap, int total, float eps) {
+                                u64* __restrict__ vc, int T, int cap, int total, float eps,
+                                float* __restrict__ ks = nullptr, float* __restrict__ vs = nullptr) {
     const int lane = threadIdx.x & 31;
     const int id = blockIdx.x * (blockDim.x / 32) + threadIdx.x / 32;
     if (id >= total) return;
-    const int vec = id % AVEC, row = id / AVEC;
+    const int vec = V0 + id % (AVEC - V0), row = id / (AVEC - V0);
     const int b = row / T, t = row % T;
     const int pos = t + (pos0 ? (int)*pos0 : 0);
-    const u64* src = p + (size_t)row * AROW4 + (vec < 8 ? vec * 128 : 1024 + (vec - 8) * 64) + lane * 2;
+    const u64* src = V0 ? p + (size_t)row * 256 + (vec - 8) * 64 + lane * 2
+                        : p + (size_t)row * AROW4 + (vec < 8 ? vec * 128 : 1024 + (vec - 8) * 64) + lane * 2;
     float x[8];
     unpack4(as_bf16<F>(src[0]), x);
     unpack4(as_bf16<F>(src[1]), x + 4);
@@ -656,6 +789,11 @@ __global__ void attn_qkv_kernel(const u64* __restrict__ p, const u64* __restrict
 #pragma unroll
             for (int i = 0; i < 8; ++i) x[i] = rbf(x[i] * c[i]) + rbf(sg * y[i] * s[i]);
         }
+    }
+    if (C8 && vec >= 8) {
+        const size_t i = (size_t)(b * 2 + (vec & 1)) * cap + pos;    // vec 8, 9: key heads 0, 1; vec 10, 11: value heads
+        kv8_store(x, (vec < 10 ? (u64*)kc : (u64*)vc) + i * 32, (vec < 10 ? ks : vs) + i);
+        return;
     }
     u64* dst = vec < 8    ? q + ((size_t)(b * 8 + vec) * T + t) * 64
                : vec < 10 ? kc + ((size_t)(b * 2 + vec - 8) * cap + pos) * 64
@@ -854,10 +992,10 @@ extern "C" int conv1d_decode_launch(const void* x, void* state, const void* w, v
     return (int)cudaGetLastError();
 }
 
-extern "C" int conv1d_prefill_launch(const void* x, const void* w, void* y, void* state, int B, int T, int xs4, int fmt,
-                                     void* stream) {
+extern "C" int conv1d_prefill_launch(const void* x, const void* w, void* y, void* state, int B, int T, int xs4, int warm,
+                                     int fmt, void* stream) {
     const dim3 grid(ROW4 / 128, (T + CONV_TT - 1) / CONV_TT, B);
-    LAUNCH(conv1d_prefill_kernel, grid, 128, (const u64*)x, (const uint4*)w, (u64*)y, (uint4*)state, T, xs4);
+    LAUNCH(conv1d_prefill_kernel, grid, 128, (const u64*)x, (const uint4*)w, (u64*)y, (uint4*)state, T, xs4, warm);
     return (int)cudaGetLastError();
 }
 
@@ -912,6 +1050,52 @@ extern "C" int attn_qkv_launch(const void* p, const void* wq, const void* wk, co
     const int total = rows * AVEC;
     LAUNCH(attn_qkv_kernel, (total + 7) / 8, 256, (const u64*)p, (const u64*)wq, (const u64*)wk, (const u64*)cos_t,
            (const u64*)sin_t, (const long long*)pos0, (u64*)q, (u64*)kc, (u64*)vc, T, cap, total, eps);
+    return (int)cudaGetLastError();
+}
+
+// attn_qkv for one token per sequence with an int8 cache: kc, vc int8 [B, 2, cap, 256], ks, vs fp32 [B, 2, cap]
+extern "C" int attn_qkv8_launch(const void* p, const void* wq, const void* wk, const void* cos_t, const void* sin_t,
+                                const void* pos0, void* q, void* kc, void* vc, void* ks, void* vs, int cap, int B, float eps,
+                                int fmt, void* stream) {
+    const int total = B * AVEC;
+#define AQ8(F) attn_qkv_kernel<F, 0, 1><<<(total + 7) / 8, 256, 0, (cudaStream_t)stream>>>((const u64*)p, (const u64*)wq, \
+        (const u64*)wk, (const u64*)cos_t, (const u64*)sin_t, (const long long*)pos0, (u64*)q, (u64*)kc, (u64*)vc, 1, cap, total, \
+        eps, (float*)ks, (float*)vs)
+    if (fmt) AQ8(1); else AQ8(0);
+#undef AQ8
+    return (int)cudaGetLastError();
+}
+
+extern "C" int kv8_pack_launch(const void* x, void* c, void* s, int heads, int T, int cap, int fmt, void* stream) {
+    LAUNCH(kv8_pack_kernel, (heads * T + 7) / 8, 256, (const u64*)x, (u64*)c, (float*)s, heads, T, cap);
+    return (int)cudaGetLastError();
+}
+
+extern "C" int attn8_score_launch(const void* q, const void* k, const void* ks, const void* pos, void* s, int heads, int cap,
+                                  int fmt, void* stream) {
+    const dim3 grid(heads, (cap + A8_ROWS - 1) / A8_ROWS);
+    LAUNCH(attn8_score_kernel, grid, 256, (const u64*)q, (const uint4*)k, (const float*)ks, (const long long*)pos, (float*)s, cap);
+    return (int)cudaGetLastError();
+}
+
+// part: scratch of heads * ceil(cap / 128) * 1024 floats
+extern "C" int attn8_value_launch(const void* p, const void* v, const void* vs, const void* pos, void* part, void* out, int heads,
+                                  int cap, int fmt, void* stream) {
+    const int chunks = (cap + A8_ROWS - 1) / A8_ROWS;
+    const dim3 grid(heads, chunks);
+    attn8_value_kernel<<<grid, 256, 0, (cudaStream_t)stream>>>((const float*)p, (const uint4*)v, (const float*)vs,
+                                                               (const long long*)pos, (float4*)part, cap);
+    LAUNCH(attn8_sum_kernel, heads, 256, (const float4*)part, (u64*)out, chunks);
+    return (int)cudaGetLastError();
+}
+
+extern "C" int attn_kv_launch(const void* p, const void* wk, const void* cos_t, const void* sin_t, void* kc, void* vc, int T,
+                              int cap, int rows, float eps, int fmt, void* stream) {
+    const int total = rows * (AVEC - 8);
+#define AKV(F) attn_qkv_kernel<F, 8><<<(total + 7) / 8, 256, 0, (cudaStream_t)stream>>>((const u64*)p, nullptr, (const u64*)wk, \
+        (const u64*)cos_t, (const u64*)sin_t, nullptr, nullptr, (u64*)kc, (u64*)vc, T, cap, total, eps)
+    if (fmt) AKV(1); else AKV(0);
+#undef AKV
     return (int)cudaGetLastError();
 }
 
@@ -1566,6 +1750,18 @@ __device__ __forceinline__ void mma8(float* C, u32 a0, u32 a1, u32 b0) {
                  : "=f"(C[0]), "=f"(C[1]), "=f"(C[2]), "=f"(C[3])
                  : "r"(a0), "r"(a1), "r"(b0), "f"(C[0]), "f"(C[1]), "f"(C[2]), "f"(C[3]));
 }
+#if __CUDA_ARCH__ >= 800                                             // both halves of 16 inputs in one instruction
+__device__ __forceinline__ void mma8x2(float* C, u32 a0, u32 a1, u32 a2, u32 a3, u32 b0, u32 b1) {
+    asm volatile("mma.sync.aligned.m16n8k16.row.col.f32.f16.f16.f32 {%0,%1,%2,%3}, {%4,%5,%6,%7}, {%8,%9}, {%10,%11,%12,%13};"
+                 : "=f"(C[0]), "=f"(C[1]), "=f"(C[2]), "=f"(C[3])
+                 : "r"(a0), "r"(a1), "r"(a2), "r"(a3), "r"(b0), "r"(b1), "f"(C[0]), "f"(C[1]), "f"(C[2]), "f"(C[3]));
+}
+#else
+__device__ __forceinline__ void mma8x2(float* C, u32 a0, u32 a1, u32 a2, u32 a3, u32 b0, u32 b1) {
+    mma8(C, a0, a1, b0);
+    mma8(C, a2, a3, b1);
+}
+#endif
 // bytes b0, b1 (selector 0x5140) or b2, b3 (0x5342) of q, signed int8 -> two exact fp16: 0x64xx is 1024 + xx, minus 1152
 __device__ __forceinline__ u32 i8pair(u32 q, u32 sel) {
     const u32 v = __byte_perm(q ^ 0x80808080u, 0x64646464u, sel);
@@ -1575,6 +1771,7 @@ __device__ __forceinline__ u32 i8pair(u32 q, u32 sel) {
 __device__ __forceinline__ float ld_cg(const float* p) { return __ldcg(p); }
 #else
 #define mma8 mma_f16k8
+static void mma8x2(float* C, u32 a0, u32 a1, u32 a2, u32 a3, u32 b0, u32 b1) { mma8(C, a0, a1, b0); mma8(C, a2, a3, b1); }
 static u32 i8pair(u32 q, u32 sel) {
     const int lo = sel == 0x5140u ? 0 : 16;
     const float a = (float)(signed char)((q >> lo) & 0xffu), b = (float)(signed char)((q >> (lo + 8)) & 0xffu);
@@ -1583,6 +1780,9 @@ static u32 i8pair(u32 q, u32 sel) {
 static float ld_cg(const float* p) { return *p; }
 #endif
 
+#ifndef GT_MINB
+#define GT_MINB 40                                                   // split K until there are this many blocks (tuned on an L4)
+#endif
 constexpr int GT_W = 8, GT_CH = 128, GT_LD = GT_CH / 2 + 4;   // warps per block; inputs per staged chunk; row stride (u32)
 template <int F, int NO, int TW>          // NO: 8-row groups of the batch (B <= 8 NO); TW: 16-row tiles per warp
 __global__ void gemm8tc_kernel(const u32* __restrict__ q, const u16* __restrict__ s,
@@ -1649,10 +1849,7 @@ __global__ void gemm8tc_kernel(const u32* __restrict__ q, const u16* __restrict_
                 const u32 lo0 = i8pair(a[j][u][0], 0x5140u), lo1 = i8pair(a[j][u][1], 0x5140u);
                 const u32 hi0 = i8pair(a[j][u][0], 0x5342u), hi1 = i8pair(a[j][u][1], 0x5342u);
 #pragma unroll
-                for (int n = 0; n < NO; ++n) {
-                    mma8(tmp[j][n], lo0, lo1, b0[n]);
-                    mma8(tmp[j][n], hi0, hi1, b1[n]);
-                }
+                for (int n = 0; n < NO; ++n) mma8x2(tmp[j][n], lo0, lo1, hi0, hi1, b0[n], b1[n]);
             }
         }
         const int grp = c / 4;
@@ -1722,8 +1919,8 @@ extern "C" int gemm8tc_launch(const void* q, const void* s, const void* x, void*
     const int NO = B <= 8 ? 1 : B <= 16 ? 2 : B <= 32 ? 4 : 8;
     const int TW = O >= GT_W * 32 * 80 ? 2 : 1;                     // two tiles per warp only when blocks stay plentiful
     const int rb = (O + GT_W * 16 * TW - 1) / (GT_W * 16 * TW);
-    int KS = 1;                                                      // split K only to give 40 SMs at least ~80 blocks
-    while (rb * KS < 80 && KS < I / GT_CH) {
+    int KS = 1;                                                      // split K only to give the SMs enough blocks
+    while (rb * KS < GT_MINB && KS < I / GT_CH) {
         int n = KS + 1;
         while ((I / GT_CH) % n) ++n;
         if ((size_t)2 * B * O > (size_t)wscap) break;
@@ -1876,5 +2073,93 @@ extern "C" int attn_fa_launch(const void* q, const void* kc, const void* vc, voi
     if (once) return once;
     attn_fa_kernel<<<(T + FA_M - 1) / FA_M * B * FA_H, 256, FA_SH, (cudaStream_t)stream>>>((const u32*)q, (const uint4*)kc,
                                                                                     (const uint4*)vc, (u32*)out, B, T, cap);
+    return (int)cudaGetLastError();
+}
+
+// ===== LM head for one sequence: int4 scan, then int8 for the tokens that matter =====
+// At batch 1 a step is limited by reading weights and the head is a third of them. Pass 1 computes every logit from int4
+// weights (half the bytes) and the largest one. Pass 2 recomputes, from the int8 weights, each logit within `margin` of it,
+// that is every token whose probability is at least e^-margin of the best token's. All others keep their int4 logit.
+// q4 [O/32][I/32][32 rows][16 bytes], two weights per byte (low half first), one fp16-exact bf16 scale per 64 inputs; fp16 x, y.
+constexpr float H4_FIX = 65536.f;                                   // the maximum is kept as a 16.16 fixed-point integer
+__global__ void head4_scan_kernel(const uint4* __restrict__ w, const u16* __restrict__ s, const u64* __restrict__ x,
+                                  u16* __restrict__ y, int* __restrict__ best, int I) {
+    extern __shared__ float4 h4x[];
+    __shared__ float sum[8][32];
+    const int t = threadIdx.x, lane = t & 31, seg = t >> 5, G8 = I / 512, g0 = seg * G8;
+    const uint4* wp = w + (size_t)blockIdx.x * (I / 32) * 32 + lane;
+    const u16* sp = s + (size_t)blockIdx.x * (I / 64) * 32 + lane;
+    for (int i = t; i < I / 4; i += blockDim.x) {
+        const u64 v = x[i];
+        const u32 lo = (u32)v, hi = (u32)(v >> 32);
+        h4x[i] = make_float4(half_bits(lo & 0xffffu), half_bits(lo >> 16), half_bits(hi & 0xffffu), half_bits(hi >> 16));
+    }
+    uint4 p[2];
+    p[0] = wp[g0 * 2 * 32];
+    p[1] = wp[(g0 * 2 + 1) * 32];
+    __syncthreads();
+    float acc = 0.f;
+    for (int g = g0; g < g0 + G8; ++g) {
+        if (g > g0) {
+            p[0] = wp[g * 2 * 32];
+            p[1] = wp[(g * 2 + 1) * 32];
+        }
+        float a = 0.f;
+#pragma unroll
+        for (int m = 0; m < 16; ++m) {                              // 4 weights of one 16-bit piece
+            const uint4 q = p[m / 8];
+            const u32 z = (m % 8 < 2 ? q.x : m % 8 < 4 ? q.y : m % 8 < 6 ? q.z : q.w) >> (m % 2 * 16);
+            const float4 v = h4x[g * 16 + m];
+            a += (float)((int)(z << 28) >> 28) * v.x;
+            a += (float)((int)(z << 24) >> 28) * v.y;
+            a += (float)((int)(z << 20) >> 28) * v.z;
+            a += (float)((int)(z << 16) >> 28) * v.w;
+        }
+        acc += bf_lo(sp[g * 32]) * a;
+    }
+    sum[seg][lane] = acc;
+    __syncthreads();
+    if (seg) return;
+#pragma unroll
+    for (int i = 1; i < 8; ++i) acc += sum[i][lane];
+    y[blockIdx.x * 32 + lane] = __half_as_ushort(__float2half(acc));
+    float m = acc;
+#pragma unroll
+    for (int d = 16; d; d >>= 1) m = fmaxf(m, __shfl_xor_sync(0xffffffffu, m, d));
+    if (lane == 0) atomicMax(best, (int)(m * H4_FIX));
+}
+
+__global__ void head4_rescore_kernel(const uint4* __restrict__ w, const u16* __restrict__ s, const uint4* __restrict__ x,
+                                     u16* __restrict__ y, const int* __restrict__ best, int I, int O, float margin) {
+    const int o = blockIdx.x * blockDim.x + threadIdx.x, lane = o & 31;
+    if (o >= O) return;
+    if (half_bits(y[o]) < (float)*best * (1.f / H4_FIX) - margin) return;
+    const uint4* wp = w + (size_t)(o >> 5) * (I / 16) * 32 + lane;
+    const u16* sp = s + (size_t)(o >> 5) * (I / 64) * 32 + lane;
+    float acc = 0.f;
+    for (int g = 0; g < I / 64; ++g) {
+        float a = 0.f;
+#pragma unroll
+        for (int c = 0; c < 4; ++c) {
+            const uint4 q = wp[(g * 4 + c) * 32], v0 = x[g * 8 + c * 2], v1 = x[g * 8 + c * 2 + 1];
+            const u32 qs[4] = {q.x, q.y, q.z, q.w}, v[8] = {v0.x, v0.y, v0.z, v0.w, v1.x, v1.y, v1.z, v1.w};
+#pragma unroll
+            for (int k = 0; k < 16; ++k)
+                a += (float)(signed char)(qs[k / 4] >> (k % 4 * 8)) * half_bits(k & 1 ? v[k / 2] >> 16 : v[k / 2] & 0xffffu);
+        }
+        acc += bf_lo(sp[g * 32]) * a;
+    }
+    y[o] = __half_as_ushort(__float2half(acc));
+}
+
+extern "C" int head4_launch(const void* q4, const void* s4, const void* q8, const void* s8, const void* x, void* y, void* best,
+                            int I, int O, float margin, void* stream) {
+    if (I % 512 || O % 32) return (int)cudaErrorInvalidValue;
+    const size_t shx = I * sizeof(float);
+    cudaMemsetAsync(best, 0x80, 4, (cudaStream_t)stream);            // a very negative integer
+    head4_scan_kernel<<<O / 32, 256, shx, (cudaStream_t)stream>>>((const uint4*)q4, (const u16*)s4, (const u64*)x, (u16*)y,
+                                                                  (int*)best, I);
+    head4_rescore_kernel<<<(O + 255) / 256, 256, 0, (cudaStream_t)stream>>>((const uint4*)q8, (const u16*)s8, (const uint4*)x,
+                                                                            (u16*)y, (const int*)best, I, O, margin);
     return (int)cudaGetLastError();
 }

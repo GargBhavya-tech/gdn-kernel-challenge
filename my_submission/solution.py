@@ -11,7 +11,7 @@ def conv1d_prefill(x, weight):
     B, T, C = x.shape
     y = torch.empty_like(x)
     state = torch.empty(B, C, K, dtype=x.dtype, device=x.device)
-    G.conv1d_prefill(x.data_ptr(), weight.data_ptr(), y.data_ptr(), state.data_ptr(), B, T, 1536, 0)
+    G.conv1d_prefill(x.data_ptr(), weight.data_ptr(), y.data_ptr(), state.data_ptr(), B, T, 1536, 0, 0)
     return y, state
 
 

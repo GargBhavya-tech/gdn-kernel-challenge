@@ -21,7 +21,7 @@ def _bind(name, argtypes):
 
 
 _P, _I, _F = [c_void_p], [c_int], [c_float]
-conv1d_prefill = _bind("conv1d_prefill", _P * 4 + _I * 4)
+conv1d_prefill = _bind("conv1d_prefill", _P * 4 + _I * 5)
 conv1d_decode = _bind("conv1d_decode", _P * 4 + _I * 3)
 gdn_prefill = _bind("gdn_prefill", _P * 8 + _I * 4)
 gdn_decode = _bind("gdn_decode", _P * 7 + _I * 3)
@@ -30,6 +30,12 @@ add_norm = _bind("add_norm", _P * 4 + _I + _F + _I)
 gdn_pack = _bind("gdn_pack", _P * 4 + _I)
 gdn_layer = _bind("gdn_layer", _P * 13 + _I + _F + _I * 2)
 attn_qkv = _bind("attn_qkv", _P * 9 + _I * 3 + _F + _I)
+attn_kv = _bind("attn_kv", _P * 6 + _I * 3 + _F + _I)
+attn_qkv8 = _bind("attn_qkv8", _P * 11 + _I * 2 + _F + _I)
+kv8_pack = _bind("kv8_pack", _P * 3 + _I * 4)
+attn8_score = _bind("attn8_score", _P * 5 + _I * 3)
+attn8_value = _bind("attn8_value", _P * 6 + _I * 3)
+head4 = _bind("head4", _P * 7 + _I * 2 + _F)
 attn_gate = _bind("attn_gate", _P * 3 + _I * 6)
 gemv8 = _bind("gemv8", _P * 4 + _I * 4)
 gemm8tc = _bind("gemm8tc", _P * 6 + _I * 5)

@@ -25,15 +25,19 @@ enum { cudaFuncAttributeMaxDynamicSharedMemorySize = 8 };
 static size_t emu_maxsh = 49152;                 // raised by cudaFuncSetAttribute (one value for all kernels), at most 64 KB
 template <class K> static int cudaFuncSetAttribute(K, int, int v) { if (v > 65536) return 1; if ((size_t)v > emu_maxsh) emu_maxsh = v; return 0; }
 struct uint4 { unsigned x, y, z, w; };
+struct float2 { float x, y; };
 struct float4 { float x, y, z, w; };
 static uint4 make_uint4(unsigned a, unsigned b, unsigned c, unsigned d) { return {a, b, c, d}; }
 static float4 make_float4(float a, float b, float c, float d) { return {a, b, c, d}; }
 struct dim3 { unsigned x, y, z; dim3(unsigned a = 1, unsigned b = 1, unsigned c = 1) : x(a), y(b), z(c) {} };
 // blocks run one after another and threads are fibers on one OS thread: atomics are plain read-modify-writes
 template <class T> static T atomicAdd(T* p, T v) { T o = *p; *p = o + v; return o; }
+template <class T> static T atomicMax(T* p, T v) { T o = *p; *p = o > v ? o : v; return o; }
+static int cudaMemsetAsync(void* p, int v, size_t n, cudaStream_t) { memset(p, v, n); return 0; }
 static void __threadfence() {}
 template <class T> static T __ldcg(const T* p) { return *p; }
 static long long __float2ll_rn(float x) { return llrintf(x); }
+static inline int __float2int_rn(float x) { return (int)nearbyintf(x); }
 static float __ll2float_rn(long long x) { return (float)x; }
 struct idx3 { int x, y, z; };
 static idx3 threadIdx, blockIdx, blockDim;
@@ -166,5 +170,20 @@ static void mma_f16k8(float* C, unsigned a0, unsigned a1, unsigned b0) {
         for (int k = 0; k < 8; ++k)
             s += half(emu_buf[ph][w0 + (m % 8) * 4 + k / 2].w[m >= 8], k & 1) * half(emu_buf[ph][w0 + n * 4 + k / 2].w[2], k & 1);
         C[i] += s;
+    }
+}
+
+// C = Z + A B, A 16x16 and B 16x8 in int8, C 16x8 in int32 (mma.sync.aligned.m16n8k16, s8 x s8). C holds the integers' bits.
+static void mma_s8(unsigned* C, unsigned a0, unsigned a1, unsigned b0, const unsigned* Z) {
+    const int t = emu_cur, ph = emu_phase[t]++ & 1, w0 = t & ~31, l = t & 31;
+    emu_buf[ph][t].w[0] = a0, emu_buf[ph][t].w[1] = a1, emu_buf[ph][t].w[2] = b0;
+    emu_yield();
+    auto byte = [](unsigned x, int k) { return (int)(signed char)(x >> (8 * (k & 3))); };
+    for (int i = 0; i < 4; ++i) {
+        const int m = l / 4 + (i >= 2 ? 8 : 0), n = (l % 4) * 2 + (i & 1);
+        int s = 0;
+        for (int k = 0; k < 16; ++k)
+            s += byte(emu_buf[ph][w0 + (m % 8) * 4 + k / 4].w[m >= 8], k) * byte(emu_buf[ph][w0 + n * 4 + k / 4].w[2], k);
+        C[i] = Z[i] + (unsigned)s;
     }
 }
