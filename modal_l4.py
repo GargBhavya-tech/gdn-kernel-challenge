@@ -61,6 +61,8 @@ STEPS = {
     "next": ("python tools/probe_next.py power strassen", 900),                       # speed probes: power cap, Strassen
     "next_fp8": ("python tools/probe_next.py fp8", 1200),                             # FP8 prefill, layer by layer (simulated)
     "tune": ("python tools/tune_pipe.py", 1200),                                     # what each part of the prefill kernel costs
+    "tune_new": ("python tools/tune_pipe.py new", 1200),                             # block inverse and wide loads in that kernel
+    "tune_left": ("python tools/tune_pipe.py left", 1200),                           # what still costs time after those two
     "full": ("python tools/l4_eval.py my_submission --out /tmp/full.json", 2400),     # without --quick (~8 min)
     "robust": ("python tools/robust.py", 1800),                                       # memory growth, largest case
 }
