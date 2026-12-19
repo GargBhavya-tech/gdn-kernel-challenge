@@ -1,0 +1,13 @@
+   round 0 ab_old           prefill_b1_t4096 113.351  prefill_b8_t512 107.334  prefill_b8_t4096 889.222  decode_b1_ctx4096 3.560  decode_b64_ctx1024 11.869  peak GiB 5.850
+   round 0 my_submission    prefill_b1_t4096 103.301  prefill_b8_t512 99.565  prefill_b8_t4096 798.236  decode_b1_ctx4096 3.564  decode_b64_ctx1024 11.779  peak GiB 7.788
+   round 1 my_submission    prefill_b1_t4096 101.953  prefill_b8_t512 98.408  prefill_b8_t4096 786.751  decode_b1_ctx4096 3.553  decode_b64_ctx1024 11.805  peak GiB 7.788
+   round 1 ab_old           prefill_b1_t4096 115.584  prefill_b8_t512 110.401  prefill_b8_t4096 920.320  decode_b1_ctx4096 3.577  decode_b64_ctx1024 11.867  peak GiB 5.850
+   round 2 ab_old           prefill_b1_t4096 115.852  prefill_b8_t512 110.748  prefill_b8_t4096 919.494  decode_b1_ctx4096 3.573  decode_b64_ctx1024 11.829  peak GiB 5.850
+   round 2 my_submission    prefill_b1_t4096 102.811  prefill_b8_t512 98.704  prefill_b8_t4096 793.253  decode_b1_ctx4096 3.559  decode_b64_ctx1024 11.819  peak GiB 7.788
+   prefill_b1_t4096     ab_old 115.584 | my_submission 102.811 | 1.124x
+   prefill_b8_t512      ab_old 110.401 | my_submission 98.704 | 1.119x
+   prefill_b8_t4096     ab_old 919.494 | my_submission 793.253 | 1.159x
+   decode_b1_ctx4096    ab_old 3.573 | my_submission 3.559 | 1.004x
+   decode_b64_ctx1024   ab_old 11.867 | my_submission 11.805 | 1.005x
+   peak GiB             ab_old 5.850 | my_submission 7.788 | 0.751x
+ABDONE

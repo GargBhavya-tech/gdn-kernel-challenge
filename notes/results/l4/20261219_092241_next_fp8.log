@@ -1,0 +1,20 @@
+== fp8 NVIDIA L4
+Using the latest cached version of the dataset since Salesforce/wikitext couldn't be found on the Hugging Face Hub (offline mode is enabled).
+Found the latest cached dataset configuration 'wikitext-2-raw-v1' at /models/hf/datasets/Salesforce___wikitext/wikitext-2-raw-v1/0.0.0/b08601e04326c79dfdd32d625aee71d232d685c3 (last modified on Fri Dec 18 17:55:31 2026).
+   FP8 nowhere (check: must be 1 and 0)         strict top-1 1.0000  KL 0.00e+00
+   FP8 everywhere                               strict top-1 0.9429  KL 1.05e-02
+   FP8 everywhere, first token bf16             strict top-1 0.9413  KL 1.06e-02
+   FP8 only layers 0-3                          strict top-1 0.9741  KL 2.72e-03
+   FP8 only layers 4-7                          strict top-1 0.9777  KL 1.67e-03
+   FP8 only layers 8-11                         strict top-1 0.9797  KL 1.16e-03
+   FP8 only layers 12-15                        strict top-1 0.9761  KL 1.72e-03
+   FP8 only layers 16-19                        strict top-1 0.9770  KL 1.62e-03
+   FP8 only layers 20-23                        strict top-1 0.9673  KL 2.82e-03
+   FP8 all but layers 0-3                       strict top-1 0.9476  KL 8.25e-03
+   FP8 all but layers 0-3 and 20-23             strict top-1 0.9579  KL 5.58e-03
+   FP8 only proj                                strict top-1 0.9726  KL 2.12e-03
+   FP8 only mlp                                 strict top-1 0.9674  KL 3.53e-03
+   FP8 only down                                strict top-1 0.9654  KL 2.95e-03
+   FP8 only out                                 strict top-1 0.9698  KL 3.04e-03
+   FP8 only mlp, layers 4-23                    strict top-1 0.9689  KL 2.93e-03
+NEXTDONE

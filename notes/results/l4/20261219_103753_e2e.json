@@ -1,0 +1,65 @@
+{
+  "submission": "/root/handout/my_submission",
+  "kernels_provided": [
+    "conv1d_prefill",
+    "conv1d_decode",
+    "gdn_prefill",
+    "gdn_decode",
+    "gated_rmsnorm"
+  ],
+  "own_backbone": true,
+  "gpu": "NVIDIA L4",
+  "e2e": {
+    "correctness": {
+      "top1": 0.9935747385025024,
+      "top1_strict": 0.9742990136146545,
+      "positions": 1712,
+      "mismatches": 11,
+      "kl_mean": 0.0010141586804619904,
+      "kl_max": 0.008811188931990985,
+      "finite": true,
+      "passed": true
+    },
+    "timing": [
+      {
+        "scenario": "prefill_b1_t4096",
+        "baseline_ms": 644.793,
+        "submission_ms": 97.484,
+        "speedup": 6.6144,
+        "unit": "ms per prefill"
+      },
+      {
+        "scenario": "prefill_b8_t512",
+        "baseline_ms": 578.316,
+        "submission_ms": 99.218,
+        "speedup": 5.8372,
+        "unit": "ms per prefill"
+      },
+      {
+        "scenario": "prefill_b8_t4096",
+        "baseline_ms": 5112.042,
+        "submission_ms": 800.695,
+        "speedup": 6.3845,
+        "unit": "ms per prefill"
+      },
+      {
+        "scenario": "decode_b1_ctx4096",
+        "baseline_ms": 44.749,
+        "submission_ms": 3.414,
+        "speedup": 13.0611,
+        "unit": "ms per decode step"
+      },
+      {
+        "scenario": "decode_b64_ctx1024",
+        "baseline_ms": 67.727,
+        "submission_ms": 11.434,
+        "speedup": 5.925,
+        "unit": "ms per decode step"
+      }
+    ],
+    "speedup": 7.179562919125961,
+    "test_set": "data/dev_test_set.json",
+    "shared_weights": false
+  },
+  "wall_seconds": 122.1
+}

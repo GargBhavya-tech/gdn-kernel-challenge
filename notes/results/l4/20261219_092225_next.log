@@ -1,0 +1,23 @@
+== power NVIDIA L4
+   limits: power.limit [W], clocks.max.sm [MHz], clocks.current.memory [MHz] | 72.00 W, 2040 MHz, 6251 MHz | 
+   prefill 1x4096                                 133.67 ms | clock  1146 MHz |  71.9 W | 59 C | power cap active 100%
+   prefill 8x4096                                 859.70 ms | clock  1107 MHz |  72.0 W | 62 C | power cap active 100%
+   matmul 4096x1024x7168, real weights             24.01 ms | clock   936 MHz |  71.9 W | 64 C | power cap active 100%
+   the same, all zeros                             15.70 ms | clock  1442 MHz |  71.9 W | 65 C | power cap active 100%
+   the same in slices of 1024 rows                 20.18 ms | clock  1186 MHz |  71.9 W | 68 C | power cap active 100%
+== strassen NVIDIA L4
+Using the latest cached version of the dataset since Salesforce/wikitext couldn't be found on the Hugging Face Hub (offline mode is enabled).
+Found the latest cached dataset configuration 'wikitext-2-raw-v1' at /models/hf/datasets/Salesforce___wikitext/wikitext-2-raw-v1/0.0.0/b08601e04326c79dfdd32d625aee71d232d685c3 (last modified on Fri Dec 18 17:55:31 2026).
+   mlp   8192x1024x7168: cuBLAS 1.938 ms | 7 products alone 2.252 (0.861x) | with the sums 6.801 (0.285x) | error 6.6e-03, cuBLAS 1.7e-03 | worst row 1.1e-02, 1.8e-03
+   mlp   4096x1024x7168: cuBLAS 0.811 ms | 7 products alone 0.872 (0.930x) | with the sums 3.135 (0.259x) | error 6.5e-03, cuBLAS 1.7e-03 | worst row 1.0e-02, 1.8e-03
+   mlp   2048x1024x7168: cuBLAS 0.513 ms | 7 products alone 0.529 (0.969x) | with the sums 1.335 (0.384x) | error 6.6e-03, cuBLAS 1.7e-03 | worst row 1.0e-02, 1.8e-03
+   mlp   1024x1024x7168: cuBLAS 0.258 ms | 7 products alone 0.297 (0.869x) | with the sums 0.637 (0.405x) | error 6.6e-03, cuBLAS 1.7e-03 | worst row 9.9e-03, 1.8e-03
+   down  8192x3584x1024: cuBLAS 0.834 ms | 7 products alone 0.941 (0.886x) | with the sums 2.137 (0.390x) | error 9.3e-03, cuBLAS 1.7e-03 | worst row 2.3e-02, 2.5e-03
+   down  4096x3584x1024: cuBLAS 0.557 ms | 7 products alone 0.675 (0.825x) | with the sums 1.032 (0.540x) | error 9.3e-03, cuBLAS 2.1e-03 | worst row 2.0e-02, 4.0e-03
+   down  2048x3584x1024: cuBLAS 0.286 ms | 7 products alone 0.389 (0.734x) | with the sums 0.564 (0.506x) | error 9.3e-03, cuBLAS 2.4e-03 | worst row 1.7e-02, 4.3e-03
+   down  1024x3584x1024: cuBLAS 0.160 ms | 7 products alone 0.219 (0.729x) | with the sums 0.386 (0.414x) | error 8.0e-03, cuBLAS 3.1e-03 | worst row 1.5e-02, 6.6e-03
+   qkv   8192x1024x6144: cuBLAS 1.417 ms | 7 products alone 1.705 (0.831x) | with the sums 6.052 (0.234x) | error 6.2e-03, cuBLAS 1.7e-03 | worst row 1.3e-02, 1.8e-03
+   qkv   4096x1024x6144: cuBLAS 0.725 ms | 7 products alone 0.780 (0.929x) | with the sums 2.617 (0.277x) | error 6.1e-03, cuBLAS 1.7e-03 | worst row 1.3e-02, 1.8e-03
+   qkv   2048x1024x6144: cuBLAS 0.423 ms | 7 products alone 0.507 (0.834x) | with the sums 1.202 (0.352x) | error 6.2e-03, cuBLAS 1.7e-03 | worst row 1.2e-02, 1.8e-03
+   qkv   1024x1024x6144: cuBLAS 0.230 ms | 7 products alone 0.254 (0.907x) | with the sums 0.577 (0.400x) | error 6.1e-03, cuBLAS 1.7e-03 | worst row 1.2e-02, 1.8e-03
+NEXTDONE

@@ -3,6 +3,111 @@
 Written 1 December 2026, after the Colab GPU limit was reached. Two kinds of evidence appear below and are kept apart:
 **measured on a GPU** (Colab T4) and **checked on this PC's CPU only** (accuracy or correctness, never speed).
 
+## 0p. Slice sizes under constant load, GPTQ rounding (Modal L4, 19 December)
+
+End to end **7.31x** in the full evaluation (6.85x before); a shorter second run on the final code gave 7.18x. All correctness
+checks, the audit and the robustness test pass. Kernels of the five slots did not change.
+
+Old (`06f3edf`) against new, fresh processes taking turns, medians of 3 rounds:
+
+| scenario | old, ms | new, ms | |
+|---|---|---|---|
+| prefill 1 x 4096 | 115.6 | 102.8 | 1.12x |
+| prefill 8 x 512 | 110.4 | 98.7 | 1.12x |
+| prefill 8 x 4096 | 919.5 | 793.3 | 1.16x |
+| decode, batch 1 | 3.573 | 3.559 | 1.00x |
+| decode, batch 64 | 11.87 | 11.81 | 1.01x |
+
+**Slice sizes.** Under constant load the time per row of a cuBLAS matmul depends on the rows per call, in steps. ns per row:
+
+| matrix | 512 | 768 | 896 | 1024 | 4096 |
+|---|---|---|---|---|---|
+| MLP in, 1024 > 7168 | 258.6 | **232.9** | 258.1 | 255.6 | 311.0 |
+| MLP out, 3584 > 1024 | 155.6 | 126.8 | **116.0** | 144.0 | 127.1 |
+| qkv, 1024 > 6144 | 242.4 | 218.9 | **198.9** | 222.3 | 274.7 |
+| z, a, b, 1024 > 2080 | 101.4 | **74.6** | 92.6 | 88.2 | 78.5 |
+| output, 2048 > 1024 | 98.2 | 73.9 | **67.4** | 89.2 | 76.1 |
+
+The submission now uses 768 rows for the MLP, 896 for qkv of long prompts (256 for prompts up to 1024 tokens), 768 for z, a, b and
+896 for the output. MLP in and out share one size because they share a buffer. The sizes fit this GPU and cuBLAS version.
+No gain: the other memory order of any matrix (0.97 to 1.00x), running a batch in parts (0.96 to 0.97x).
+
+**GPTQ rounding** (`my_submission/gdn_quant.py`). Same int8 and int4 formats and kernels, better rounding: errors are moved into the
+columns not rounded yet, weighted by the second moments of the inputs. Those come from 64 texts the model writes itself when the
+backbone is built. Cost: about 12 s more to build on an L4, peak memory 7.8 instead of 5.9 GiB in the A/B run.
+Hard test, one run on the same inputs:
+
+| weights | top-1 | KL |
+|---|---|---|
+| plain rounding | 99.13% | 9.6e-4 |
+| best scales by squared error | 99.10% | 9.6e-4 |
+| GPTQ, layers only | 99.17% | 8.4e-4 |
+| **GPTQ, layers and LM head** | **99.30%** | 7.5e-4 |
+| unquantized | 99.53% | 5.4e-4 |
+
+The submission as it is now scored 99.23% (269 errors, KL 7.5e-4) in its own run; the texts the model writes for this test differ
+between versions, so compare rows of one table. The two artificial inputs are still just below 98%: text sampled at temperature
+1.6 97.91%, random tokens 97.64%. Published set: 99.36%, KL 1.01e-3 (99.42%, 1.20e-3 before; 11 against 10 mismatches).
+
+**Not used:**
+
+| idea | gain | cost |
+|---|---|---|
+| Two best logits again from the fp16 LM head (`experiments/top2.cu`) | +0.05 points with GPTQ | 0.2% (batch 1), 0.7% (batch 64) of a decode step |
+| Batch 1 head margin 16 instead of 8 | KL 1.4e-3 to 8.2e-4, top-1 unchanged | 5% of a batch 1 step |
+
+## 0o. Hard accuracy test, power cap, and two more rejected ideas (Modal L4, 19 December)
+
+Nothing in `my_submission/` changed in this round. Logs: the newest `*_hard.log`, `*_next.log`, `*_next_fp8.log` in `notes/results/l4/`.
+
+**Hard test** (`tools/hard_acc.py`): 11 kinds of input at batch 1 to 64, 34,752 positions, scored as in the official check. The
+"noise floor" is the organizers' pipeline with our five kernels: exact math, only bf16 rounding differs.
+
+| input | ours, top-1 | noise floor | ours, KL |
+|---|---|---|---|
+| plain text | 99.23% | 99.32% | 1.2e-3 |
+| code | 99.59% | 99.44% | 1.0e-3 |
+| numbers, csv, json | 99.62% | 99.06% | 9.0e-4 |
+| 12 languages | 99.17% | 99.47% | 1.1e-3 |
+| **text sampled at temperature 1.6** | **97.76%** | 98.61% | 1.9e-3 |
+| **random tokens** | **97.49%** | 98.29% | 1.9e-3 |
+| repeated patterns | 100% | 100% | 4.2e-5 |
+| copy from far back | 99.50% | 97.91% | 2.7e-4 |
+| chat markup | 99.97% | 99.79% | 2.8e-4 |
+| mixed batches | 98.78% | 98.75% | 9.7e-4 |
+| 4096-token prompts | 99.51% | 99.41% | 1.1e-3 |
+| **all** | **99.13%** | **99.08%** | 9.6e-4 |
+
+- Two inputs fall below the 98% limit. Both are text nobody writes, and exact math has only 0.3 to 0.6 points of room there itself.
+- Every error is a near-tie: all 304 are at positions where the base model's best token leads by at most 0.5 logits. At the 24,782
+  positions with a larger lead there is no error. A batch, not a whole input, can be lower (random tokens, batch 1: 96.88% of 192).
+- What each approximation costs (all inputs, top-1 / KL): as it is 99.13% / 9.6e-4; LM head unquantized 99.23% / 8.1e-4; best
+  2 logits again in fp16 99.23%; layers 0-3 unquantized 99.30%; all weights unquantized 99.53% / 5.4e-4. So the fp16 state and
+  the int8 cache cost almost nothing; the int8 weights cost about 0.4 points.
+- Batch 1: a head margin of 16 instead of 8 lowers KL from 2.6e-3 to 1.0e-3, with the same top-1. Margin 4: 6.7e-3.
+
+**The L4 is always at its power cap** (`tools/probe_next.py power`). The cap is 72 W and the clock could reach 2040 MHz:
+
+| load, repeated for 4 s | ms | clock |
+|---|---|---|
+| prefill 1 x 4096 | 133.7 | 1146 MHz |
+| prefill 8 x 4096 | 859.7 | 1107 MHz |
+| 20 matmuls 4096 x 1024 x 7168, real weights | 24.0 | 936 MHz |
+| the same, all zeros | 15.7 | 1442 MHz |
+| the same, real weights, slices of 1024 rows | 20.2 | 1186 MHz |
+
+So under load, time is energy divided by 72 W. The same instructions run 1.53x faster on zeros, only because fewer bits switch.
+Short runs mislead: timed alone, four slices of 1024 rows lose to one matmul of 4096 (4 x 0.258 against 0.811 ms, same log), but
+under load they win by 1.19x. Matmul choices for prefill should be timed under load.
+
+**Rejected:**
+
+| idea | result |
+|---|---|
+| One level of Strassen-Winograd around cuBLAS | 7 half-size products alone are slower than one cuBLAS call (0.73 to 0.97x); with the sums 0.23 to 0.54x; error 3 to 6 times larger |
+| FP8 prefill in some layers or matrices (simulated) | strict top-1 at every position 96.7 to 98.0% for any 4 layers, 96.5 to 97.3% for any one matrix kind; our bf16 noise floor is 99.0% |
+| FP8 with the first token in bf16 | 94.1%, no better than 94.3% everywhere |
+
 ## 0n. Second L4 round: 12% faster end to end (Modal, 19 December)
 
 Our five kernels already move 224 to 232 GB/s at large shapes and this L4 copies at about 233 GB/s (`tools/probe_ideas.py`), so

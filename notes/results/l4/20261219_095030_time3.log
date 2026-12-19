@@ -1,0 +1,58 @@
+Using the latest cached version of the dataset since Salesforce/wikitext couldn't be found on the Hugging Face Hub (offline mode is enabled).
+Found the latest cached dataset configuration 'wikitext-2-raw-v1' at /models/hf/datasets/Salesforce___wikitext/wikitext-2-raw-v1/0.0.0/b08601e04326c79dfdd32d625aee71d232d685c3 (last modified on Fri Dec 18 17:55:31 2026).
+== decode NVIDIA L4
+   decode step, batch 1, context 4096
+      now                                              3.208 ms   1.0000x of now  (rounds 1.0000 to 1.0000)
+      top 2 again                                      3.213 ms   0.9982x of now  (rounds 0.9967 to 0.9995)
+      margin 16                                        3.382 ms   0.9483x of now  (rounds 0.9469 to 0.9504)
+      top 2 again, margin 16                           3.390 ms   0.9462x of now  (rounds 0.9443 to 0.9471)
+   decode step, batch 64, context 1024
+      now                                             11.708 ms   1.0000x of now  (rounds 1.0000 to 1.0000)
+      top 2 again                                     11.766 ms   0.9928x of now  (rounds 0.9903 to 0.9966)
+== prefill NVIDIA L4
+   prefill 1 x 4096
+      now                                            117.282 ms   1.0000x of now  (rounds 1.0000 to 1.0000)
+      mlp slices of 512                              113.212 ms   1.0316x of now  (rounds 1.0269 to 1.0379)
+      mlp slices of 2048                             123.929 ms   0.9464x of now  (rounds 0.9319 to 0.9548)
+      mlp slices of 4096                             123.757 ms   0.9455x of now  (rounds 0.9319 to 0.9510)
+      conv slices of 512                             116.369 ms   1.0057x of now  (rounds 0.9875 to 1.0150)
+      conv slices of 2048                            119.233 ms   0.9811x of now  (rounds 0.9729 to 0.9876)
+      mlp in the other order                         118.836 ms   0.9850x of now  (rounds 0.9741 to 0.9939)
+      down in the other order                        118.674 ms   0.9869x of now  (rounds 0.9790 to 0.9978)
+      proj in the other order                        118.221 ms   0.9904x of now  (rounds 0.9797 to 1.0037)
+      out in the other order                         117.484 ms   0.9981x of now  (rounds 0.9806 to 1.0139)
+   the winners together: {'mlp': 512, 'conv': 512, 'turn': ()}
+      now                                            115.653 ms   1.0000x of now  (rounds 1.0000 to 1.0000)
+      together                                       113.539 ms   1.0191x of now  (rounds 1.0160 to 1.0234)
+   prefill 8 x 512
+      now                                            111.074 ms   1.0000x of now  (rounds 1.0000 to 1.0000)
+      mlp slices of 512                              106.114 ms   1.0456x of now  (rounds 1.0199 to 1.0495)
+      mlp slices of 2048                             117.877 ms   0.9413x of now  (rounds 0.9180 to 0.9444)
+      mlp slices of 4096                             117.865 ms   0.9419x of now  (rounds 0.9198 to 0.9442)
+      conv slices of 512                             109.926 ms   1.0086x of now  (rounds 0.9826 to 1.0107)
+      conv slices of 2048                            113.072 ms   0.9821x of now  (rounds 0.9559 to 0.9828)
+      mlp in the other order                         112.574 ms   0.9859x of now  (rounds 0.9585 to 0.9917)
+      down in the other order                        112.153 ms   0.9909x of now  (rounds 0.9642 to 0.9928)
+      proj in the other order                        112.018 ms   0.9922x of now  (rounds 0.9638 to 0.9948)
+      out in the other order                         110.634 ms   1.0045x of now  (rounds 0.9756 to 1.0058)
+   the winners together: {'mlp': 512, 'conv': 512, 'turn': ('out',)}
+      now                                            110.819 ms   1.0000x of now  (rounds 1.0000 to 1.0000)
+      together                                       105.664 ms   1.0493x of now  (rounds 1.0471 to 1.0527)
+   prefill 8 x 4096
+      now                                            894.760 ms   1.0000x of now  (rounds 1.0000 to 1.0000)
+      mlp slices of 512                              870.156 ms   1.0296x of now  (rounds 1.0117 to 1.0418)
+      mlp slices of 2048                             971.991 ms   0.9316x of now  (rounds 0.9053 to 0.9337)
+      mlp slices of 4096                             969.384 ms   0.9342x of now  (rounds 0.9074 to 0.9385)
+      conv slices of 512                             896.173 ms   0.9971x of now  (rounds 0.9854 to 1.0116)
+      conv slices of 2048                            920.422 ms   0.9714x of now  (rounds 0.9582 to 0.9859)
+      mlp in the other order                         920.069 ms   0.9731x of now  (rounds 0.9577 to 0.9853)
+      down in the other order                        919.347 ms   0.9744x of now  (rounds 0.9584 to 0.9930)
+      proj in the other order                        919.160 ms   0.9741x of now  (rounds 0.9580 to 0.9864)
+      out in the other order                         919.952 ms   0.9726x of now  (rounds 0.9595 to 0.9870)
+      batch cut at 4096 tokens                       931.337 ms   0.9601x of now  (rounds 0.9473 to 0.9727)
+      batch cut at 8192 tokens                       919.484 ms   0.9723x of now  (rounds 0.9588 to 0.9863)
+      batch cut at 16384 tokens                      919.824 ms   0.9725x of now  (rounds 0.9585 to 0.9865)
+   the winners together: {'mlp': 512, 'turn': ()}
+      now                                            905.465 ms   1.0000x of now  (rounds 1.0000 to 1.0000)
+      together                                       868.160 ms   1.0422x of now  (rounds 1.0416 to 1.0460)
+TIMEDONE

@@ -1,0 +1,37 @@
+Using the latest cached version of the dataset since Salesforce/wikitext couldn't be found on the Hugging Face Hub (offline mode is enabled).
+Found the latest cached dataset configuration 'wikitext-2-raw-v1' at /models/hf/datasets/Salesforce___wikitext/wikitext-2-raw-v1/0.0.0/b08601e04326c79dfdd32d625aee71d232d685c3 (last modified on Fri Dec 18 17:55:31 2026).
+== slices NVIDIA L4
+   prefill 1 x 4096
+      now                                            119.370 ms   1.0000x of now  (rounds 1.0000 to 1.0000)
+      mlp 768, conv 1024                             110.491 ms   1.0810x of now  (rounds 1.0624 to 1.1001)
+      mlp 640, conv 1024                             116.442 ms   1.0261x of now  (rounds 1.0036 to 1.0398)
+      mlp 512, conv 1024                             115.704 ms   1.0354x of now  (rounds 1.0120 to 1.0454)
+      mlp 384, conv 1024                             114.374 ms   1.0452x of now  (rounds 1.0203 to 1.0562)
+      mlp 256, conv 1024                             117.067 ms   1.0173x of now  (rounds 0.9972 to 1.0351)
+      mlp 128, conv 1024                             122.107 ms   0.9736x of now  (rounds 0.9481 to 0.9909)
+      mlp 512, conv 512                              116.019 ms   1.0247x of now  (rounds 1.0042 to 1.0444)
+      mlp 512, conv 768                              114.050 ms   1.0401x of now  (rounds 1.0149 to 1.0644)
+      mlp 512, conv 256                              113.930 ms   1.0389x of now  (rounds 1.0177 to 1.0667)
+   prefill 8 x 512
+      now                                            113.600 ms   1.0000x of now  (rounds 1.0000 to 1.0000)
+      mlp 768, conv 1024                             101.678 ms   1.1194x of now  (rounds 1.1142 to 1.1206)
+      mlp 640, conv 1024                             109.170 ms   1.0406x of now  (rounds 1.0361 to 1.0424)
+      mlp 512, conv 1024                             107.588 ms   1.0572x of now  (rounds 1.0543 to 1.0596)
+      mlp 384, conv 1024                             106.441 ms   1.0691x of now  (rounds 1.0638 to 1.0717)
+      mlp 256, conv 1024                             108.208 ms   1.0496x of now  (rounds 1.0448 to 1.0523)
+      mlp 128, conv 1024                             114.634 ms   0.9912x of now  (rounds 0.9879 to 0.9946)
+      mlp 512, conv 512                              107.486 ms   1.0569x of now  (rounds 1.0538 to 1.0608)
+      mlp 512, conv 768                              107.651 ms   1.0554x of now  (rounds 1.0487 to 1.0572)
+      mlp 512, conv 256                              105.694 ms   1.0734x of now  (rounds 1.0685 to 1.0785)
+   prefill 8 x 4096
+      now                                            919.827 ms   1.0000x of now  (rounds 1.0000 to 1.0000)
+      mlp 768, conv 1024                             836.532 ms   1.0995x of now  (rounds 1.0969 to 1.0999)
+      mlp 640, conv 1024                             885.447 ms   1.0385x of now  (rounds 1.0322 to 1.0420)
+      mlp 512, conv 1024                             887.668 ms   1.0365x of now  (rounds 1.0341 to 1.0389)
+      mlp 384, conv 1024                             877.807 ms   1.0479x of now  (rounds 1.0457 to 1.0499)
+      mlp 256, conv 1024                             896.361 ms   1.0256x of now  (rounds 1.0240 to 1.0285)
+      mlp 128, conv 1024                             947.892 ms   0.9710x of now  (rounds 0.9680 to 0.9723)
+      mlp 512, conv 512                              891.572 ms   1.0314x of now  (rounds 1.0304 to 1.0327)
+      mlp 512, conv 768                              882.698 ms   1.0421x of now  (rounds 1.0407 to 1.0432)
+      mlp 512, conv 256                              877.993 ms   1.0475x of now  (rounds 1.0461 to 1.0502)
+TIMEDONE
