@@ -1412,6 +1412,9 @@ extern "C" int gdn_prefill_tc16_launch(const void* qkv, const void* a, const voi
 // the chunks in shared memory:
 //     step ch:  helper warps load chunk ch + 2 from global memory and compute the coefficients of chunk ch + 1,
 //               VT state warps (16 value columns each) apply chunk ch to S^T, kept in fp32 as 16 accumulators per warp.
+// The 16 x 16 triangle is inverted in 8 x 8 blocks, L = [A 0; B C]: the helper solves for inv(A), inv(C) and -inv(C) B at once
+// (7 serial steps), and a state warp computes U0 = r0 inv(A)^T, then U1 from [U0, r1]. Operands are read from shared memory
+// 16 bytes at a time: lane pair tid of accumulator n holds key word (n / 4) * 16 + tid * 4 + n % 4.
 // Every input is read from global memory once, there is no scratch buffer, and a load has a whole step to arrive, so
 // neither memory traffic (many heads) nor memory latency (one sequence) is paid twice.
 constexpr int PT = 16;                          // tokens per chunk
@@ -1467,7 +1470,7 @@ __global__ __launch_bounds__((VT + PH) * 32, 1) void gdn_pipe_kernel(const uint4
     __shared__ float4 kk[PT][4], qk[PT][4];                                   // of chunk ch + 1: [s][t] = k_t . k_s, q_t . k_s
     __shared__ float qq[PT], sg[2][PT], sb[2][PT], lt[PT][PT];                // |q|^2; log decay over tokens 0..t; beta; L^T
     __shared__ float c_ba[2][PT], c_be[2][PT], c_ab[2][PT], c_ev[2][PT], c_dc[2];      // coefficients, by chunk parity
-    __shared__ u32 m_li[PT][PT / 2], m_qd[2][PT][PT / 2];                     // Linv[t][s] of chunk ch; rq_t D(t, s) (q_t . k_s)
+    __shared__ u32 m_li[PT][PT / 2], m_qd[2][PT][PT / 2];                     // block inverse [t][s] of chunk ch; rq_t D(t, s) (q_t . k_s)
     __shared__ uint4 so[VT][32];                                              // a warp's outputs, for 16-byte stores
     const int lane = threadIdx.x & 31, w = threadIdx.x >> 5, g = lane / 4, tid = lane % 4;
     const int part = blockIdx.x % (8 / VT), bh = blockIdx.x / (8 / VT), h = bh % H, bi = bh / H;
@@ -1508,25 +1511,28 @@ __global__ __launch_bounds__((VT + PH) * 32, 1) void gdn_pipe_kernel(const uint4
                 la = pa[(size_t)(l0 + lane) * as];
                 lb = pb[(size_t)(l0 + lane) * as];
             }
-            // ---- Gram matrices of chunk ch + 1: warps 0, 1 take columns 0-7, 8-15 of K K^T, warps 2, 3 those of Q K^T
+            // ---- Gram matrices K K^T and Q K^T of chunk ch + 1. Only t >= s is used, so three warps are enough
             const bool live = ch + 1 >= 0 && ch + 1 < nc;
-            if (live && hw < 4) {
-                const int j = hw & 1;
+            if (live && hw < 3) {                            // rows 0-7 | 8-15 of A: K | K, K 8-15 | Q 8-15, Q | Q
+                const int j = hw == 1;
                 const u32* kb = (const u32*)sk[r1];
-                const u32* ab = hw < 2 ? kb : (const u32*)sq[r1];
+                const u32 *lo = hw == 2 ? (const u32*)sq[r1] : kb, *up = hw ? (const u32*)sq[r1] : kb;
                 float C[4] = {0.f, 0.f, 0.f, 0.f}, C2[4] = {0.f, 0.f, 0.f, 0.f};     // two shorter chains
 #pragma unroll
-                for (int blk = 0; blk < 8; ++blk) {
-                    u32 A[4], Bm[2];
-#pragma unroll
-                    for (int i = 0; i < 4; ++i) A[i] = ab[rot(g + (i & 1) * 8, blk * 8 + tid + (i >> 1) * 4)];
-#pragma unroll
-                    for (int i = 0; i < 2; ++i) Bm[i] = kb[rot(j * 8 + g, blk * 8 + tid + i * 4)];
-                    pmma<P>(blk & 1 ? C2 : C, A, Bm);
+                for (int bp = 0; bp < 4; ++bp) {             // any order of the 128 dimensions gives the same sum
+                    const uint4 a0 = *(const uint4*)&lo[rot(j * 8 + g, bp * 16 + tid * 4)], a1 = *(const uint4*)&up[rot(8 + g, bp * 16 + tid * 4)];
+                    const uint4 bv = *(const uint4*)&kb[rot(j * 8 + g, bp * 16 + tid * 4)];
+                    const u32 A0[4] = {a0.x, a1.x, a0.y, a1.y}, A1[4] = {a0.z, a1.z, a0.w, a1.w}, B0[2] = {bv.x, bv.y}, B1[2] = {bv.z, bv.w};
+                    pmma<P>(C, A0, B0);
+                    pmma<P>(C2, A1, B1);
                 }
-                float* G = (float*)(hw < 2 ? kk : qk);
+                float *G0 = (float*)(hw == 2 ? qk : kk), *G1 = (float*)(hw ? qk : kk);
 #pragma unroll
-                for (int i = 0; i < 4; ++i) G[(j * 8 + tid * 2 + (i & 1)) * PT + g + (i >> 1) * 8] = C[i] + C2[i];
+                for (int i = 0; i < 2; ++i) {
+                    const int s = j * 8 + tid * 2 + i;
+                    G0[s * PT + j * 8 + g] = C[i] + C2[i];
+                    G1[s * PT + 8 + g] = C[2 + i] + C2[2 + i];
+                }
             }
             if (live && hw >= PH - 4) {                      // |q|^2, four tokens per warp
                 const int qt = (hw & 3) * 4 + lane / 8;
@@ -1540,27 +1546,35 @@ __global__ __launch_bounds__((VT + PH) * 32, 1) void gdn_pipe_kernel(const uint4
                 for (int off = 4; off > 0; off >>= 1) s += __shfl_xor_sync(0xffffffffu, s, off);
                 if (lane % 8 == 0) qq[qt] = s;
             }
-            // ---- Linv of chunk ch, from the L^T of the last step: column c starts as e_c, then token s is subtracted from
-            //      all later tokens at once, the only serial chain of the coefficients
-            if (ch >= 0 && hw == PH - 4 && lane < PT) {
-                const int c = lane;
-                float x[PT];
+            // ---- block inverse of chunk ch, from the L^T of the last step: token s is subtracted from all later tokens of its
+            //      block at once, the only serial chain of the coefficients
+            if (ch >= 0 && hw == PH - 4) {
+                // lanes 0-7: inv(A), 8-15: inv(C), 16-23: -inv(C) B, 24-31: the zero block
+                const int c = lane & 15, hi = (lane >> 3) == 1 || (lane >> 3) == 2 ? 8 : 0;
+                float x[8];
 #pragma unroll
-                for (int u = 0; u < PT; ++u) x[u] = u == c ? 1.f : 0.f;
+                for (int i = 0; i < 2; ++i) {
+                    const float4 v = ((const float4*)lt[c & 7])[2 + i];
+                    const bool m = (lane >> 3) == 2;
+                    x[4 * i] = m ? -v.x : hi + 4 * i == c ? 1.f : 0.f;
+                    x[4 * i + 1] = m ? -v.y : hi + 4 * i + 1 == c ? 1.f : 0.f;
+                    x[4 * i + 2] = m ? -v.z : hi + 4 * i + 2 == c ? 1.f : 0.f;
+                    x[4 * i + 3] = m ? -v.w : hi + 4 * i + 3 == c ? 1.f : 0.f;
+                }
 #pragma unroll
-                for (int s = 0; s < PT - 1; ++s) {
-                    float l[PT];
+                for (int s = 0; s < 7; ++s) {
+                    float l[8];
 #pragma unroll
-                    for (int i = (s + 1) / 4; i < 4; ++i) {
-                        const float4 v = ((const float4*)lt[s])[i];
+                    for (int i = (s + 1) / 4; i < 2; ++i) {
+                        const float4 v = ((const float4*)lt[hi + s])[hi / 4 + i];
                         l[4 * i] = v.x; l[4 * i + 1] = v.y; l[4 * i + 2] = v.z; l[4 * i + 3] = v.w;
                     }
 #pragma unroll
-                    for (int u = s + 1; u < PT; ++u) x[u] -= l[u] * x[s];
+                    for (int u = s + 1; u < 8; ++u) x[u] -= l[u] * x[s];
                 }
                 u16* li = (u16*)m_li;
 #pragma unroll
-                for (int u = 0; u < PT; ++u) li[u * PT + c] = pone<P>(x[u]);
+                for (int u = 0; u < 8; ++u) li[(hi + u) * PT + c] = pone<P>(x[u]);
             }
             __syncthreads();
             // ---- coefficients of chunk ch + 1, every entry on its own
@@ -1630,27 +1644,26 @@ __global__ __launch_bounds__((VT + PH) * 32, 1) void gdn_pipe_kernel(const uint4
 #pragma unroll
                     for (int i = 0; i < 4; ++i) Yk[j][i] = Yq[j][i] = 0.f;
 #pragma unroll
-                for (int blk = 0; blk < 8; ++blk) {          // S^T k, S^T q
-                    u32 A[4];
-                    pacc<P>(S[2 * blk], S[2 * blk + 1], A);
+                for (int bp = 0; bp < 4; ++bp) {             // S^T k, S^T q
+                    u32 A0[4], A1[4];
+                    pacc<P>(S[4 * bp], S[4 * bp + 1], A0);
+                    pacc<P>(S[4 * bp + 2], S[4 * bp + 3], A1);
 #pragma unroll
                     for (int j = 0; j < 2; ++j) {
-                        u32 Bq[2], Bk[2];
-#pragma unroll
-                        for (int i = 0; i < 2; ++i) {
-                            const int at = rot(j * 8 + g, blk * 8 + tid + i * 4);
-                            Bq[i] = qb[at];
-                            Bk[i] = kb[at];
-                        }
-                        pmma<P>(Yk[j], A, Bk);
-                        pmma<P>(Yq[j], A, Bq);
+                        const int at = rot(j * 8 + g, bp * 16 + tid * 4);
+                        const uint4 x = *(const uint4*)&kb[at], y = *(const uint4*)&qb[at];
+                        const u32 k0[2] = {x.x, x.y}, k1[2] = {x.z, x.w}, q0[2] = {y.x, y.y}, q1[2] = {y.z, y.w};
+                        pmma<P>(Yk[j], A0, k0);
+                        pmma<P>(Yq[j], A0, q0);
+                        pmma<P>(Yk[j], A1, k1);
+                        pmma<P>(Yq[j], A1, q1);
                     }
                 }
             }
             __syncthreads();
             if (live) {
                 const u16* vb = (const u16*)sv[r0];
-                float r[2][4], O[2][4], U[2][4];             // U: rk delta = r Linv^T
+                float r[2][4], O[2][4], U[2][4];             // U: rk delta, from r and the block inverse
 #pragma unroll
                 for (int j = 0; j < 2; ++j)
 #pragma unroll
@@ -1668,8 +1681,9 @@ __global__ __launch_bounds__((VT + PH) * 32, 1) void gdn_pipe_kernel(const uint4
 #pragma unroll
                     for (int i = 0; i < 2; ++i) Bm[i] = m_li[j * 8 + g][tid + i * 4];
                     pmma<P>(U[j], A, Bm);
+                    A[2 * j] = ppack<P>(U[j][0], U[j][1]);           // [U0, r1], then [U0, U1]
+                    A[2 * j + 1] = ppack<P>(U[j][2], U[j][3]);
                 }
-                pacc<P>(U[0], U[1], A);
 #pragma unroll
                 for (int j = 0; j < 2; ++j) {
                     u32 Bm[2];
@@ -1682,16 +1696,24 @@ __global__ __launch_bounds__((VT + PH) * 32, 1) void gdn_pipe_kernel(const uint4
                 pacc<P>(U[0], U[1], A);
                 const float Dc = c_dc[p0];
 #pragma unroll
-                for (int n = 0; n < 16; ++n) {               // S^T <- Dc S^T + U K; the B operand is K^T, read from K
-                    u32 Bm[2];
+                for (int bp = 0; bp < 4; ++bp) {             // S^T <- Dc S^T + U K; the B operand is K^T, read from K
+                    u32 Bm[4][2];
+                    const u32 sel = g & 1 ? 0x7632 : 0x5410;
 #pragma unroll
                     for (int i = 0; i < 2; ++i) {
-                        const int t = i * 8 + tid * 2, kw = n * 4 + g / 2;
-                        Bm[i] = __byte_perm(kb[rot(t, kw)], kb[rot(t + 1, kw)], g & 1 ? 0x7632 : 0x5410);
+                        const int t = i * 8 + tid * 2, kw = bp * 16 + (g / 2) * 4;
+                        const uint4 x = *(const uint4*)&kb[rot(t, kw)], y = *(const uint4*)&kb[rot(t + 1, kw)];
+                        Bm[0][i] = __byte_perm(x.x, y.x, sel);
+                        Bm[1][i] = __byte_perm(x.y, y.y, sel);
+                        Bm[2][i] = __byte_perm(x.z, y.z, sel);
+                        Bm[3][i] = __byte_perm(x.w, y.w, sel);
                     }
 #pragma unroll
-                    for (int i = 0; i < 4; ++i) S[n][i] *= Dc;
-                    pmma<P>(S[n], A, Bm);
+                    for (int e = 0; e < 4; ++e) {
+#pragma unroll
+                        for (int i = 0; i < 4; ++i) S[4 * bp + e][i] *= Dc;
+                        pmma<P>(S[4 * bp + e], A, Bm[e]);
+                    }
                 }
                 u16* ow = (u16*)so[w];
 #pragma unroll
@@ -1710,7 +1732,7 @@ __global__ __launch_bounds__((VT + PH) * 32, 1) void gdn_pipe_kernel(const uint4
 #pragma unroll
     for (int n = 0; n < 16; ++n)
 #pragma unroll
-        for (int i = 0; i < 4; ++i) out[(n * 8 + tid * 2 + (i & 1)) * D + (i >> 1) * 8] = S[n][i];
+        for (int i = 0; i < 4; ++i) out[(((n >> 2) * 16 + tid * 4 + (n & 3)) * 2 + (i & 1)) * D + (i >> 1) * 8] = S[n][i];
 }
 
 // vt: value tiles (16 columns each) per block: 8 = a whole head, 4 = half a head with twice the helpers, for few heads;
