@@ -7,6 +7,7 @@ import torch
 import torch.nn.functional as F
 
 import gdn_lib as G
+import gdn_quant
 
 BF16 = torch.bfloat16
 GDN_OUT = 6144 + 2048 + 16 + 16          # fused [qkv | z | a | b]
@@ -20,6 +21,7 @@ CONV_STEP, CONV_LONG = 896, 1024         # and of longer ones
 ZAB_SLICE = 768
 OUT_SLICE = 896
 HEAD_MARGIN = 8.0                        # batch 1: logits within this distance of the best are recomputed in int8
+GPTQ = True                              # False: plain rounding (the backbone is then built about 12 s sooner on an L4)
 LAZY = 9                                 # pending state updates per layer (LAZY in gdn_kernels.cu)
 Q8_MAX_B = 2                             # decode batches up to this size: int8 weights with gemv8 (T4: gemm8tc wins from 3)
 TC8_MAX_B = 16                           # up to this batch, the int8 weights on tensor cores (gemm8tc) for every matmul
@@ -160,6 +162,8 @@ class Backbone:
         self.cos, self.sin = emb.cos().to(BF16), emb.sin().to(BF16)
         self.arange = torch.arange(ROPE_LEN, device=dev)
         self.st = None
+        if GPTQ:
+            gdn_quant.refine(self)               # better rounding of the same int8 and int4 weights
 
     # ------------------------------------------------------------------ building blocks
     def _linear(self, x, w):
