@@ -3,6 +3,19 @@
 Written 1 December 2026, after the Colab GPU limit was reached. Two kinds of evidence appear below and are kept apart:
 **measured on a GPU** (Colab T4) and **checked on this PC's CPU only** (accuracy or correctness, never speed).
 
+## 0r. Final check of the submission (Modal L4, 19 December)
+
+`my_submission/` was copied into an unchanged copy of the handout and run with the organizers' `modal_eval.py`, then once more with the
+scored shapes. Code unchanged since `87f3d21`. Logs: `notes/results/l4/20261219_183145_*`.
+
+| Run | End to end | conv1d_prefill | conv1d_decode | gdn_prefill | gdn_decode | gated_rmsnorm |
+|---|---|---|---|---|---|---|
+| `evaluate.py my_submission`, the handout's shapes | 7.93x | 25.76x | 4.23x | 45.19x | 4.76x | 6.50x |
+| `tools/l4_eval.py my_submission`, the scored shapes | **7.35x** | 26.65x | 4.42x | 53.58x | 4.70x | 6.95x |
+
+All checks pass in both: top-1 99.42% (10 of 1712 positions differ), KL 1.03e-3. Timed as the final scoring does, 32 decode steps
+together, a step takes 3.53 ms at batch 1 and 11.88 ms at batch 64. The first import compiles the kernels in 39 s.
+
 ## 0q. Faster gdn_prefill for one sequence (Modal L4, 19 December)
 
 `gdn_prefill` 1 x 16384 in the official evaluation, two steps: **1.633 to 1.492 to 1.420 ms, 58.97x to 62.33x to 63.99x**. 64 x 512 is
