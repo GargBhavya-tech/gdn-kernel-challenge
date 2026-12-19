@@ -1,0 +1,35 @@
+evaluating: /root/handout/my_submission
+kernels provided: ['conv1d_prefill', 'conv1d_decode', 'gdn_prefill', 'gdn_decode', 'gated_rmsnorm']
+backbone: the submission`s Backbone class
+
+[e2e] correctness: top-1 agreement (tie-aware) 0.9942 over 1712 positions (10 mismatches; strict 0.9749), KL mean 1.03e-03 -> PASS (limits: top-1 >= 0.98, KL <= 1e-02)
+[e2e] prefill_b1_t4096   baseline    626.33 ms   submission     95.25 ms     6.53x
+[e2e] prefill_b8_t512    baseline    569.02 ms   submission     96.00 ms     5.92x
+[e2e] prefill_b8_t4096   baseline   5103.77 ms   submission    794.70 ms     6.41x
+[e2e] decode_b1_ctx4096  baseline     43.62 ms   submission      3.44 ms    12.75x
+[e2e] decode_b64_ctx1024 baseline     68.46 ms   submission     11.57 ms     5.91x
+[conv1d_prefill] correctness: 9/9 cases passed
+[conv1d_prefill]    64x512: baseline   96.6385 ms   submission    3.6024 ms     26.83x
+[conv1d_prefill]   1x16384: baseline   48.2330 ms   submission    1.8396 ms     26.22x
+[conv1d_decode] correctness: 10/10 cases passed
+[conv1d_decode]       512: baseline    1.5718 ms   submission    0.2744 ms      5.73x
+[conv1d_decode]        64: baseline    0.1321 ms   submission    0.0389 ms      3.39x
+[gdn_prefill] correctness: 9/9 cases passed
+[gdn_prefill]    64x512: baseline  116.2470 ms   submission    2.6552 ms     43.78x
+[gdn_prefill]   1x16384: baseline   92.9894 ms   submission    1.4920 ms     62.33x
+[gdn_decode] correctness: 10/10 cases passed
+[gdn_decode]       512: baseline   22.8905 ms   submission    4.8067 ms      4.76x
+[gdn_decode]        64: baseline    2.7924 ms   submission    0.6011 ms      4.65x
+[gated_rmsnorm] correctness: 14/14 cases passed
+[gated_rmsnorm]   1048576: baseline   37.7231 ms   submission    3.4657 ms     10.88x
+[gated_rmsnorm]      1024: baseline    0.0400 ms   submission    0.0092 ms      4.34x
+
+=============================== RESULTS ===============================
+kernel          status          speedup
+conv1d_prefill  correct          26.52x
+conv1d_decode   correct           4.41x
+gdn_prefill     correct          52.24x
+gdn_decode      correct           4.70x
+gated_rmsnorm   correct           6.87x
+end-to-end      correct           7.15x   (geometric mean of 5 scenarios)
+report: /tmp/full.json   (222.3 s)

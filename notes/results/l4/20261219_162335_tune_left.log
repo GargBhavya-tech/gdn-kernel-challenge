@@ -1,0 +1,45 @@
+_Z15gdn_pipe_kernelILi4ELi8ELi0EEvPK5uint4PKtS4_PKfS6_PfPS0_iiii instructions 1512, spills 0, shared 149, mma 60
+_Z15gdn_pipe_kernelILi4ELi8ELi1EEvPK5uint4PKtS4_PKfS6_PfPS0_iiii instructions 1808, spills 0, shared 149, mma 120
+_Z15gdn_pipe_kernelILi8ELi4ELi0EEvPK5uint4PKtS4_PKfS6_PfPS0_iiii instructions 1744, spills 4, shared 176, mma 60
+_Z15gdn_pipe_kernelILi8ELi4ELi1EEvPK5uint4PKtS4_PKfS6_PfPS0_iiii instructions 2096, spills 0, shared 176, mma 120
+1x16384 1455 MHz, 6251 MHz, 68.93 W, 58.22
+  all three                                vt4b 1.857
+  no inverse                               vt4b 1.811
+  no L                                     vt4b 1.857
+  no Qd                                    vt4b 1.852
+  no scalars                               vt4b 1.804
+  no a, b                                  vt4b 1.766
+  no gram                                  vt4b 1.570
+  no |q|^2                                 vt4b 1.977
+  no helper work                           vt4b 1.302
+  cached loads                             vt4b 1.832
+  no output                                vt4b 1.837
+  no state update                          vt4b 1.811
+  no gram + no |q|^2 + no inverse          vt4b 1.553
+  no L + no Qd + no scalars                vt4b 1.559
+  no L + no Qd + no scalars + no a, b      vt4b 1.575
+  no gram + no |q|^2                       vt4b 1.585
+  cached loads + no helper work            vt4b 1.291
+  no helper work + no a, b                 vt4b 1.268
+  no helper work + no a, b + no output     vt4b 1.180
+64x512 1200 MHz, 6251 MHz, 71.85 W, 58.78
+  all three                                vt8b 2.548
+  no inverse                               vt8b 2.554
+  no L                                     vt8b 2.555
+  no Qd                                    vt8b 2.552
+  no scalars                               vt8b 2.551
+  no a, b                                  vt8b 2.554
+  no gram                                  vt8b 2.548
+  no |q|^2                                 vt8b 2.551
+  no helper work                           vt8b 2.564
+  cached loads                             vt8b 2.263
+  no output                                vt8b 2.237
+  no state update                          vt8b 2.560
+  no gram + no |q|^2 + no inverse          vt8b 2.552
+  no L + no Qd + no scalars                vt8b 2.572
+  no L + no Qd + no scalars + no a, b      vt8b 2.568
+  no gram + no |q|^2                       vt8b 2.550
+  cached loads + no helper work            vt8b 1.642
+  no helper work + no a, b                 vt8b 2.559
+  no helper work + no a, b + no output     vt8b 1.951
+TUNEDONE

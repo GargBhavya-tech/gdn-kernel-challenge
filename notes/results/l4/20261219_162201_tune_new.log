@@ -1,0 +1,49 @@
+_Z15gdn_pipe_kernelILi4ELi8ELi0EEvPK5uint4PKtS4_PKfS6_PfPS0_iiii instructions 1512, spills 0, shared 149, mma 60
+_Z15gdn_pipe_kernelILi4ELi8ELi1EEvPK5uint4PKtS4_PKfS6_PfPS0_iiii instructions 1808, spills 0, shared 149, mma 120
+_Z15gdn_pipe_kernelILi8ELi4ELi0EEvPK5uint4PKtS4_PKfS6_PfPS0_iiii instructions 1744, spills 4, shared 176, mma 60
+_Z15gdn_pipe_kernelILi8ELi4ELi1EEvPK5uint4PKtS4_PKfS6_PfPS0_iiii instructions 2096, spills 0, shared 176, mma 120
+1x16384 1485 MHz, 6251 MHz, 44.99 W, 63.81
+  base                   vt4b 2.086
+  no inverse             vt4b 1.994
+  block inverse          vt4b 2.000
+  wide gram              vt4b 2.071
+  wide state             vt4b 2.017
+  wide both              vt4b 2.096
+  all three              vt4b 1.945
+  all three, no L        vt4b 1.944
+  all three, no scalars  vt4b 1.882
+  all three, no helper work vt4b 1.342
+1x4096 1515 MHz, 6251 MHz, 61.91 W, 63.97
+  base                   vt4b 0.520
+  no inverse             vt4b 0.503
+  block inverse          vt4b 0.502
+  wide gram              vt4b 0.518
+  wide state             vt4b 0.505
+  wide both              vt4b 0.528
+  all three              vt4b 0.484
+  all three, no L        vt4b 0.484
+  all three, no scalars  vt4b 0.475
+  all three, no helper work vt4b 0.345
+8x512 1440 MHz, 6251 MHz, 64.38 W, 64.00
+  base                   vt8b 0.377
+  no inverse             vt8b 0.373
+  block inverse          vt8b 0.373
+  wide gram              vt8b 0.375
+  wide state             vt8b 0.378
+  wide both              vt8b 0.378
+  all three              vt8b 0.372
+  all three, no L        vt8b 0.374
+  all three, no scalars  vt8b 0.374
+  all three, no helper work vt8b 0.349
+64x512 945 MHz, 6251 MHz, 71.21 W, 63.88
+  base                   vt8b 2.790
+  no inverse             vt8b 2.711
+  block inverse          vt8b 2.717
+  wide gram              vt8b 2.690
+  wide state             vt8b 2.778
+  wide both              vt8b 2.784
+  all three              vt8b 2.681
+  all three, no L        vt8b 2.697
+  all three, no scalars  vt8b 2.678
+  all three, no helper work vt8b 2.539
+TUNEDONE

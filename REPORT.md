@@ -3,6 +3,37 @@
 Written 1 December 2026, after the Colab GPU limit was reached. Two kinds of evidence appear below and are kept apart:
 **measured on a GPU** (Colab T4) and **checked on this PC's CPU only** (accuracy or correctness, never speed).
 
+## 0q. Faster gdn_prefill for one sequence (Modal L4, 19 December)
+
+Full evaluation: `gdn_prefill` 1 x 16384 **1.633 to 1.492 ms, 58.97x to 62.33x**; 64 x 512 unchanged (2.647 to 2.655 ms); the kernel
+50.74x to 52.24x. Same errors as before (o 3.6e-3, state 2.7e-3), all 18 real layers and the audit pass. About 8 minutes of L4 time.
+
+End to end this run gave 7.15x, against 7.31x and 7.18x before. The decode code did not change and was about 1% slower in this run, and
+three of the five baselines were faster, so we read this as variation between runs: 7.15 to 7.31x. Top-1 99.42%, KL 1.03e-3.
+
+Three changes, the same math. Measured with `tools/tune_pipe.py new`, random order, medians of 30, ms:
+
+| version | 1 x 16384 | 1 x 4096 | 8 x 512 | 64 x 512 |
+|---|---|---|---|---|
+| before | 1.995 | 0.498 | 0.378 | 2.551 |
+| block inverse | 1.909 | 0.478 | 0.375 | 2.486 |
+| wide loads, all | 2.001 | 0.504 | 0.379 | 2.567 |
+| both | 1.852 | 0.465 | 0.375 | 2.513 |
+| **both, and three Gram tiles (used now)** | **1.793** | **0.451** | 0.374 | 2.507 |
+
+- **Block inverse.** L = [A 0; B C] in 8 x 8 blocks. The helper solves for inv(A), inv(C) and -inv(C) B at the same time, 7 serial steps
+  instead of 15. The state warps then do their two multiplies one after the other: U0 = r0 inv(A)^T, then U1 from [U0, r1].
+  Removing the inverse completely gives 1.904, so nothing is left to gain there.
+- **Wide loads.** One 16-byte load replaces four 4-byte loads, by reordering the key dimensions. Alone it gains nothing.
+- **Three tiles.** The coefficients use only t >= s, so one quarter of K K^T and Q K^T was computed for nothing.
+
+**Not used** (`experiments/pipe_variants.py`), 1 x 16384 against 1.852 for both: loading a and b one chunk earlier 2.409; spreading
+the helper work over the four schedulers 1.867.
+
+**What is left** (`tools/tune_pipe.py left`, on top of both, before the three tiles): at 64 x 512 removing any helper work changes nothing
+(2.55 to 2.57 ms); only cached loads (2.26) or no output (2.24) help, so memory is the limit. At 1 x 16384, 1.86 ms falls to 1.57 without
+the Gram matrices and to 1.30 without any helper work.
+
 ## 0p. Slice sizes under constant load, GPTQ rounding (Modal L4, 19 December)
 
 End to end **7.31x** in the full evaluation (6.85x before); a shorter second run on the final code gave 7.18x. All correctness

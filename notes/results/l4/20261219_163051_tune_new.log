@@ -1,0 +1,69 @@
+_Z15gdn_pipe_kernelILi4ELi8ELi0EEvPK5uint4PKtS4_PKfS6_PfPS0_iiii instructions 1512, spills 0, shared 149, mma 60
+_Z15gdn_pipe_kernelILi4ELi8ELi1EEvPK5uint4PKtS4_PKfS6_PfPS0_iiii instructions 1808, spills 0, shared 149, mma 120
+_Z15gdn_pipe_kernelILi8ELi4ELi0EEvPK5uint4PKtS4_PKfS6_PfPS0_iiii instructions 1744, spills 4, shared 176, mma 60
+_Z15gdn_pipe_kernelILi8ELi4ELi1EEvPK5uint4PKtS4_PKfS6_PfPS0_iiii instructions 2096, spills 0, shared 176, mma 120
+1x16384 1740 MHz, 6251 MHz, 65.50 W, 46.97
+  base                                     vt4b 1.995
+  no inverse                               vt4b 1.904
+  block inverse                            vt4b 1.909
+  wide gram                                vt4b 1.972
+  wide state                               vt4b 1.927
+  wide both                                vt4b 2.001
+  all three                                vt4b 1.852
+  three tiles                              vt4b 1.793
+  early a, b                               vt4b 2.409
+  spread                                   vt4b 1.867
+  tiles, a, b                              vt4b 2.134
+  all six                                  vt4b 2.149
+  all three, no L                          vt4b 1.851
+  all three, no scalars                    vt4b 1.794
+  all three, no helper work                vt4b 1.296
+1x4096 1605 MHz, 6251 MHz, 74.46 W, 49.19
+  base                                     vt4b 0.498
+  no inverse                               vt4b 0.478
+  block inverse                            vt4b 0.478
+  wide gram                                vt4b 0.495
+  wide state                               vt4b 0.483
+  wide both                                vt4b 0.504
+  all three                                vt4b 0.465
+  three tiles                              vt4b 0.451
+  early a, b                               vt4b 0.599
+  spread                                   vt4b 0.469
+  tiles, a, b                              vt4b 0.534
+  all six                                  vt4b 0.536
+  all three, no L                          vt4b 0.465
+  all three, no scalars                    vt4b 0.453
+  all three, no helper work                vt4b 0.335
+8x512 1470 MHz, 6251 MHz, 72.49 W, 47.53
+  base                                     vt8b 0.378
+  no inverse                               vt8b 0.374
+  block inverse                            vt8b 0.375
+  wide gram                                vt8b 0.375
+  wide state                               vt8b 0.378
+  wide both                                vt8b 0.379
+  all three                                vt8b 0.375
+  three tiles                              vt8b 0.374
+  early a, b                               vt8b 0.405
+  spread                                   vt8b 0.375
+  tiles, a, b                              vt8b 0.393
+  all six                                  vt8b 0.401
+  all three, no L                          vt8b 0.374
+  all three, no scalars                    vt8b 0.374
+  all three, no helper work                vt8b 0.349
+64x512 1035 MHz, 6251 MHz, 71.85 W, 49.12
+  base                                     vt8b 2.551
+  no inverse                               vt8b 2.512
+  block inverse                            vt8b 2.486
+  wide gram                                vt8b 2.512
+  wide state                               vt8b 2.589
+  wide both                                vt8b 2.567
+  all three                                vt8b 2.513
+  three tiles                              vt8b 2.507
+  early a, b                               vt8b 2.806
+  spread                                   vt8b 2.500
+  tiles, a, b                              vt8b 2.642
+  all six                                  vt8b 2.747
+  all three, no L                          vt8b 2.493
+  all three, no scalars                    vt8b 2.515
+  all three, no helper work                vt8b 2.553
+TUNEDONE
