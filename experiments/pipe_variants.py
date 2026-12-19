@@ -1,4 +1,4 @@
-"""Textual variants of the gdn_pipe_kernel of 9a04239 (gdn_pipe_old.cu); "three tiles" is the one now in the submission. Used by tools/tune_pipe.py on a GPU and by
+"""Textual variants of the gdn_pipe_kernel of 9a04239 (gdn_pipe_old.cu); "constants" is the one now in the submission. Used by tools/tune_pipe.py on a GPU and by
 experiments/test_pipe_variants.py on the emulator.
 
 block inverse: the 16 x 16 triangle is cut into 8 x 8 blocks, L = [A 0; B C]. The helper solves for inv(A), inv(C) and -inv(C) B
@@ -189,6 +189,38 @@ NEW = {"block inverse": INVERSE, "wide gram": WIDE_GRAM, "wide state": WIDE_STAT
 A3 = NEW["all three"]
 NEW.update({"three tiles": A3 + THREE_TILES, "early a, b": A3 + EARLY_AB, "spread": A3 + SPREAD, "tiles, a, b": A3 + THREE_TILES + EARLY_AB,
             "all six": A3 + THREE_TILES + EARLY_AB + SPREAD})
+T3 = A3 + THREE_TILES                                  # the submission since 345a5f5; the next ones build on it
+CONSTS = [                                             # decay rate and offset of the head are read and computed once
+    ("    const bool helper = w >= VT;\n", "    const bool helper = w >= VT;\n    const float rate = helper ? -expf(A_log[h]) : 0.f, dth = helper ? dt[h] : 0.f;\n"),
+    ("-expf(A_log[h]) * softplus(av + dt[h])", "rate * softplus(av + dth)"),
+]
+SCALARS = [("if (live && hw == 2 && lane < PT) {", "if (live && hw == PH - 2 && lane < PT) {")]      # 8 helpers: warp 6, which has no tile
+CHAINS = [                                             # four chains of two multiplies
+    ("C2[4] = {0.f, 0.f, 0.f, 0.f};     // two shorter chains",
+     "C2[4] = {0.f, 0.f, 0.f, 0.f}, C3[4] = {0.f, 0.f, 0.f, 0.f}, C4[4] = {0.f, 0.f, 0.f, 0.f};"),
+    ("                    pmma<P>(C, A0, B0);\n                    pmma<P>(C2, A1, B1);\n",
+     "                    pmma<P>(bp & 1 ? C3 : C, A0, B0);\n                    pmma<P>(bp & 1 ? C4 : C2, A1, B1);\n"),
+    ("G0[s * PT + j * 8 + g] = C[i] + C2[i];", "G0[s * PT + j * 8 + g] = (C[i] + C2[i]) + (C3[i] + C4[i]);"),
+    ("G1[s * PT + 8 + g] = C[2 + i] + C2[2 + i];", "G1[s * PT + 8 + g] = (C[2 + i] + C2[2 + i]) + (C3[2 + i] + C4[2 + i]);"),
+]
+SPLIT = [                                              # 8 helpers: each tile on two warps, half the dimensions each
+    ("__shared__ float4 kk[PT][4], qk[PT][4];", "__shared__ float4 kk[PH / 4 * PT][4], qk[PH / 4 * PT][4];"),
+    ("if (live && hw < 3) {", "if (live && (hw & 3) < 3) {"),
+    ("const int j = hw == 1;", "const int tl = hw & 3, half = hw >> 2, j = tl == 1;"),
+    ("*lo = hw == 2 ? (const u32*)sq[r1] : kb, *up = hw ? (const u32*)sq[r1] : kb;", "*lo = tl == 2 ? (const u32*)sq[r1] : kb, *up = tl ? (const u32*)sq[r1] : kb;"),
+    ("for (int bp = 0; bp < 4; ++bp) {             // any", "for (int bq = 0; bq < 16 / PH; ++bq) {\n                    const int bp = bq + half * 2;      // any"),
+    ("*G0 = (float*)(hw == 2 ? qk : kk), *G1 = (float*)(hw ? qk : kk);", "*G0 = (float*)(tl == 2 ? qk : kk) + half * 256, *G1 = (float*)(tl ? qk : kk) + half * 256;"),
+    ("K1[t * 17] + L2_EPS), gt", "both(K1, t * 17) + L2_EPS), gt"),
+    ("* K1[s * PT + t] : 0.f;", "* both(K1, s * PT + t) : 0.f;"),
+    ("* ((const float*)qk)[s * PT + t] : 0.f);", "* both((const float*)qk, s * PT + t) : 0.f);"),
+    ("rsqrtf(((const float*)kk)[t * 17] + L2_EPS)", "rsqrtf(both((const float*)kk, t * 17) + L2_EPS)"),
+    ("    const bool helper = w >= VT;\n", "    const bool helper = w >= VT;\n    auto both = [](const float* m, int i) { return PH == 8 ? m[i] + m[i + 256] : m[i]; };\n"),
+]
+INV_LAST = [("hw == PH - 4) {\n                // lanes", "hw == PH - 1) {\n                // lanes")]
+MORE = {"three tiles": T3, "constants": T3 + CONSTS, "scalars on 6": T3 + SCALARS, "four chains": T3 + CHAINS, "split gram": T3 + SPLIT,
+        "split, inverse last": T3 + SPLIT + INV_LAST, "constants, scalars": T3 + CONSTS + SCALARS,
+        "constants, scalars, chains": T3 + CONSTS + SCALARS + CHAINS,
+        "constants, scalars, split": T3 + CONSTS + SCALARS + SPLIT, "constants, scalars, split, last": T3 + CONSTS + SCALARS + SPLIT + INV_LAST}
 
 
 def apply(src, edits):

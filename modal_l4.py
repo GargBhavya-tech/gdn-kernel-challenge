@@ -62,6 +62,7 @@ STEPS = {
     "next_fp8": ("python tools/probe_next.py fp8", 1200),                             # FP8 prefill, layer by layer (simulated)
     "tune": ("python tools/tune_pipe.py", 1200),                                     # what each part of the prefill kernel costs
     "tune_new": ("python tools/tune_pipe.py new", 1200),                             # block inverse and wide loads in that kernel
+    "tune_more": ("python tools/tune_pipe.py more", 1200),                           # second round of candidates
     "tune_left": ("python tools/tune_pipe.py left", 1200),                           # what still costs time after those two
     "full": ("python tools/l4_eval.py my_submission --out /tmp/full.json", 2400),     # without --quick (~8 min)
     "robust": ("python tools/robust.py", 1800),                                       # memory growth, largest case

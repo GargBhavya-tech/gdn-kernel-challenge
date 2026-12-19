@@ -8,7 +8,7 @@ import os, tempfile
 import pipe_variants as V
 name = sys.argv[1]
 src = os.path.join(tempfile.mkdtemp(), "v.cu")
-open(src, "w", encoding="utf8").write(V.apply(open("my_submission/gdn_kernels.cu", encoding="utf8").read(), V.NEW[name]))
+open(src, "w", encoding="utf8").write(V.apply(open("my_submission/gdn_kernels.cu", encoding="utf8").read(), {**V.NEW, **V.MORE}[name]))
 f = bind(emu.build(src), "gdn_prefill_pipe", _P * 7 + _I * 6)
 good = True
 cases = [(1, 1, "", 0), (1, 16, "", 0), (1, 17, "", 0), (2, 37, "", 0), (2, 64, "", 0), (1, 300, "", 0), (1, 300, "hard", 0),

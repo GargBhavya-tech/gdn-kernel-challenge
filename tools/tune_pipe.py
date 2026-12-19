@@ -44,6 +44,8 @@ if NEW:
     n = pipe_variants.NEW
     probes = {"all three, " + k: n["all three"] + VARIANTS[k] for k in ("no L", "no scalars", "no helper work")}
     VARIANTS = {"base": [], "no inverse": VARIANTS["no inverse"], **n, **probes}
+if sys.argv[1:] == ["more"]:                       # second round of candidates, on top of "three tiles"
+    NEW, VARIANTS = True, {**pipe_variants.MORE, "before": []}
 if sys.argv[1:] == ["left"]:                       # what is left to gain on top of all three
     NEW, n, d = True, pipe_variants.NEW["all three"], VARIANTS
     d["cached loads"] = [("rows + (size_t)(l0 + tok) * 768", "rows + (size_t)((l0 + tok) & 15) * 768"),
@@ -65,7 +67,7 @@ def make(name):
     d = tempfile.mkdtemp()
     p = os.path.join(d, "v.cu")
     open(p, "w").write(s)
-    if name == ("all three" if NEW else "base"):
+    if name == next(iter(VARIANTS)):
         DIRS.append(d)
     f = load_cuda([p], name="v", build_dir=d).gdn_prefill_pipe_launch
     f.restype, f.argtypes = c_int, [c_void_p] * 7 + [c_int] * 6 + [c_void_p]
