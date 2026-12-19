@@ -12,7 +12,13 @@ BF16 = torch.bfloat16
 GDN_OUT = 6144 + 2048 + 16 + 16          # fused [qkv | z | a | b]
 ZAB = GDN_OUT - 6144                     # prefill computes [z | a | b] apart from qkv
 A_OFF, B_OFF = 2048 * 2, 2064 * 2        # byte offsets of a, b inside a [z | a | b] row
-SLICE = 1024                             # prefill rows per slice of the wide matmuls: their outputs then stay in the L2 cache
+# Rows per call of the prefill matmuls. Small outputs stay in the L2 cache, and the speed of cuBLAS depends on the row count in
+# steps, so every matrix has its own best size (L4 under constant load, tools/time_steps.py rows).
+MLP_SLICE = 768
+CONV_SLICE = 256                         # qkv projection + convolution of sequences up to CONV_LONG tokens
+CONV_STEP, CONV_LONG = 896, 1024         # and of longer ones
+ZAB_SLICE = 768
+OUT_SLICE = 896
 HEAD_MARGIN = 8.0                        # batch 1: logits within this distance of the best are recomputed in int8
 LAZY = 9                                 # pending state updates per layer (LAZY in gdn_kernels.cu)
 Q8_MAX_B = 2                             # decode batches up to this size: int8 weights with gemv8 (T4: gemm8tc wins from 3)
@@ -61,6 +67,15 @@ def _quantize4(w):
         qs.append(q.view(o // 32, 32, i // 32, 16).transpose(1, 2).contiguous())
         ss.append(sc.view(o // 32, 32, i // 64).transpose(1, 2).contiguous())
     return torch.cat(qs), torch.cat(ss)
+
+
+def _rows(x, w, n):
+    """x @ w, n rows of x at a time."""
+    rows = x.view(-1, x.shape[-1])
+    y = torch.empty(rows.shape[0], w.shape[1], dtype=x.dtype, device=x.device)
+    for i in range(0, rows.shape[0], n):
+        torch.matmul(rows[i:i + n], w, out=y[i:i + n])
+    return y.view(*x.shape[:-1], -1)
 
 
 class _State:
@@ -155,7 +170,7 @@ class Backbone:
         B = x.shape[0] if x.dim() == 2 else 1 << 30
         tc = B <= (min(TC8_MAX_B, TC8_OUT_MAX_B) if oi else TC8_MAX_B) or (w is self.embed and B <= TC8_HEAD_MAX_B)
         if B > Q8_MAX_B and not tc:
-            return F.linear(x, w) if oi else x @ w
+            return _rows(x, w.t(), OUT_SLICE) if oi else x @ w
         q, s = self.q8[id(w)]
         y = torch.empty(x.shape[0], O, dtype=x.dtype, device=x.device)
         if B > Q8_MAX_B:
@@ -189,7 +204,7 @@ class Backbone:
         """The MLP of a prefill, n [B, T, 1024]. A slice of rows at a time through the same two buffers: the wide
         intermediates stay in the L2 cache."""
         x, dev = n.view(-1, 1024), n.device
-        S = min(SLICE, x.shape[0])
+        S = min(MLP_SLICE, x.shape[0])
         y = torch.empty(x.shape[0], 1024, dtype=self.mm, device=dev)
         g, u = torch.empty(S, 7168, dtype=self.mm, device=dev), torch.empty(S, 3584, dtype=self.mm, device=dev)
         for i in range(0, x.shape[0], S):
@@ -204,7 +219,7 @@ class Backbone:
         Short sequences go several at a time; a long one is cut, with its last 3 rows kept in front of the next piece."""
         w, f = L["proj"][:, :6144], self.fmt
         qkv = torch.empty(B * T, 6144, dtype=BF16, device=x.device)
-        ns, step = max(1, SLICE // T), min(T, SLICE)
+        ns, step = max(1, CONV_SLICE // T), min(T, CONV_SLICE if T <= CONV_LONG else CONV_STEP)
         p = torch.empty(3 + ns * step, 6144, dtype=self.mm, device=x.device)
         for s in range(0, B, ns):
             k = min(ns, B - s)
@@ -240,7 +255,7 @@ class Backbone:
             return self._linear(y, L["out"])
         rows = B * T
         x = n.view(rows, 1024)
-        p = x @ L["proj"][:, 6144:]
+        p = _rows(x, L["proj"][:, 6144:], ZAB_SLICE)
         pp = p.data_ptr()
         qkv = self._conv_rows(i, L, x, st, B, T, b0)
         o = torch.empty(rows, 2048, dtype=BF16, device=dev)
