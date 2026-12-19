@@ -1,0 +1,17 @@
+NVIDIA L4 1845 MHz, 2040 MHz, 44.38, 35.53 W
+== speed
+   bandwidth, read, GB/s: 232 blocks 259, 464 blocks 258, 4096 blocks 260, 131072 blocks 263
+   bandwidth, copy, GB/s: 232 blocks 233, 464 blocks 232, 4096 blocks 232, 131072 blocks 236
+   bandwidth, update in place, GB/s: 232 blocks 232, 464 blocks 232, 4096 blocks 232, 131072 blocks 240
+   slices of 4096 rows: 24 MLPs 47.48 ms, 24 input projections 28.97 ms
+   slices of 2048 rows: 24 MLPs 51.39 ms, 24 input projections 28.92 ms
+   slices of 1024 rows: 24 MLPs 42.46 ms, 24 input projections 26.53 ms
+   slices of 512 rows: 24 MLPs 41.65 ms, 24 input projections 27.27 ms
+   slices of 256 rows: 24 MLPs 42.66 ms, 24 input projections 30.35 ms
+   cuBLASLt 130101 from /usr/local/lib/python3.12/site-packages/nvidia/cu13/lib/libcublasLt.so.13
+   GDN in 8224x1024, 4096 rows: bf16 PyTorch 0.951 ms (73 TFLOP/s) | FP8 cuBLASLt 0.594 ms (1.60x) out bf16 wT 0 row 0 err 1.7e-03 | 32 usable
+   attn in 5120x1024, 4096 rows: bf16 PyTorch 0.805 ms (53 TFLOP/s) | FP8 cuBLASLt 0.431 ms (1.87x) out bf16 wT 0 row 1 err 1.7e-03 | 32 usable
+   MLP up 7168x1024, 4096 rows: bf16 PyTorch 1.027 ms (59 TFLOP/s) | FP8 cuBLASLt 0.595 ms (1.73x) out bf16 wT 0 row 1 err 1.7e-03 | 32 usable
+   MLP down 1024x3584, 4096 rows: bf16 PyTorch 0.604 ms (50 TFLOP/s) | FP8 cuBLASLt 0.278 ms (2.18x) out fp32 wT 0 row 1 err 1.4e-04 | 32 usable
+   out proj 1024x2048, 4096 rows: bf16 PyTorch 0.301 ms (57 TFLOP/s) | FP8 cuBLASLt 0.167 ms (1.80x) out fp32 wT 0 row 1 err 1.4e-04 | 32 usable
+PROBEDONE 1365 MHz, 2040 MHz, 49.75, 67.61 W

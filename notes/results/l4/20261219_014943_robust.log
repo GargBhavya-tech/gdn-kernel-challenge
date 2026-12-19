@@ -1,0 +1,25 @@
+control, plain PyTorch: kept after a matmul 8519680 bytes, after a graph 8519680
+bytes kept after deleting a backbone, 5 times: [8519680, 8519680, 8519680, 8519680, 8519680]
+MiB held in the same state after 20, 40, .. 120 batches: [2343.87, 2343.86, 2343.86, 2343.86, 2343.86, 2343.86]
+speed outside the published scenarios (ms, baseline / ours):
+   prefill 1x1: 69.1 / 15.7 = 4.40x
+   prefill 1x7: 69.5 / 16.1 = 4.31x
+   prefill 1x100: 76.6 / 16.0 = 4.80x
+   prefill 1x1000: 164.3 / 32.2 = 5.11x
+   prefill 2x2048: 579.7 / 117.5 = 4.93x
+   prefill 3x333: 118.1 / 32.7 = 3.61x
+   prefill 4x512: 263.2 / 58.1 = 4.53x
+   prefill 16x256: 579.6 / 116.9 = 4.96x
+   prefill 32x64: 276.9 / 62.8 = 4.41x
+   prefill 64x33: 382.5 / 65.2 = 5.86x
+   decode B=1 after 1: 44.28 / 3.12 = 14.21x
+   decode B=1 after 2000: 44.91 / 3.21 = 13.97x
+   decode B=2 after 100: 46.86 / 4.29 = 10.93x
+   decode B=3 after 100: 49.80 / 3.98 = 12.50x
+   decode B=4 after 300: 45.34 / 4.06 = 11.17x
+   decode B=8 after 300: 45.80 / 4.48 = 10.22x
+   decode B=16 after 100: 45.29 / 5.12 = 8.84x
+   decode B=32 after 1000: 46.13 / 7.52 = 6.14x
+   decode B=64 after 100: 64.61 / 10.06 = 6.42x
+64x4096+256: finite True peak GiB with the base model loaded 8.46
+ROBUSTDONE

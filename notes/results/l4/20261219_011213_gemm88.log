@@ -1,0 +1,8 @@
+NVIDIA L4
+   GDN in 8224x1024 x18, 4096 rows, ms: slices of 4096: cuBLAS 27.03, 8-bit wn2 26.24, wn4 25.20 (1.07x) | slices of 1024: cuBLAS 23.35, 8-bit wn2 23.62, wn4 22.53 (1.04x) | slices of 512: cuBLAS 23.76, 8-bit wn2 25.17, wn4 24.23 (0.98x) | of it quantizing 0.26
+   MLP up 7168x1024 x24, 4096 rows, ms: slices of 4096: cuBLAS 32.28, 8-bit wn2 30.78, wn4 29.22 (1.10x) | slices of 1024: cuBLAS 26.07, 8-bit wn2 27.65, wn4 26.67 (0.98x) | slices of 512: cuBLAS 26.09, 8-bit wn2 28.75, wn4 27.07 (0.96x) | of it quantizing 0.35
+   MLP down 1024x3584 x24, 4096 rows, ms: slices of 4096: cuBLAS 13.12, 8-bit wn2 18.90, wn4 17.91 (0.73x) | slices of 1024: cuBLAS 15.07, 8-bit wn2 19.94, wn4 18.66 (0.81x) | slices of 512: cuBLAS 15.42, 8-bit wn2 20.19, wn4 18.74 (0.82x) | of it quantizing 0.83
+   attn in 5120x1024 x6, 4096 rows, ms: slices of 4096: cuBLAS 4.52, 8-bit wn2 7.24, wn4 5.88 (0.77x) | slices of 1024: cuBLAS 4.46, 8-bit wn2 6.04, wn4 5.18 (0.86x) | slices of 512: cuBLAS 3.91, 8-bit wn2 5.83, wn4 5.25 (0.75x) | of it quantizing 0.10
+   out proj 1024x2048 x24, 4096 rows, ms: slices of 4096: cuBLAS 6.57, 8-bit wn2 9.02, wn4 8.37 (0.78x) | slices of 1024: cuBLAS 8.50, 8-bit wn2 12.12, wn4 11.44 (0.74x) | slices of 512: cuBLAS 8.81, 8-bit wn2 12.35, wn4 11.47 (0.77x) | of it quantizing 0.49
+   all layers: cuBLAS@4096 83.5, wn2@4096 92.2, wn4@4096 86.6, cuBLAS@1024 77.5, wn2@1024 89.4, wn4@1024 84.5, cuBLAS@512 78.0, wn2@512 92.3, wn4@512 86.8
+BENCHDONE

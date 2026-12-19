@@ -1,0 +1,22 @@
+NVIDIA L4
+   built plain ['Value:\tfunction: _Z13gemm88_kernelILi1EEvPK5uint4PKtS2_S4_PS0_iii(0xdb)\tregister count: 176', 'Value:\tfunction: _Z13gemm88_kernelILi0EEvPK5uint4PKtS2_S4_PS0_iii(0xda)\tregister count: 176']
+   built bounds2 ['Value:\tfunction: _Z13gemm88_kernelILi1EEvPK5uint4PKtS2_S4_PS0_iii(0xdb)\tregister count: 128', 'Value:\tfunction: _Z13gemm88_kernelILi0EEvPK5uint4PKtS2_S4_PS0_iii(0xda)\tregister count: 128']
+   built bounds1 ['Value:\tfunction: _Z13gemm88_kernelILi1EEvPK5uint4PKtS2_S4_PS0_iii(0xdb)\tregister count: 189', 'Value:\tfunction: _Z13gemm88_kernelILi0EEvPK5uint4PKtS2_S4_PS0_iii(0xda)\tregister count: 189']
+   built no scales (diagnosis) ['Value:\tfunction: _Z13gemm88_kernelILi1EEvPK5uint4PKtS2_S4_PS0_iii(0xdb)\tregister count: 170', 'Value:\tfunction: _Z13gemm88_kernelILi0EEvPK5uint4PKtS2_S4_PS0_iii(0xda)\tregister count: 170']
+   built no scales, bounds2 ['Value:\tfunction: _Z13gemm88_kernelILi1EEvPK5uint4PKtS2_S4_PS0_iii(0xdb)\tregister count: 128', 'Value:\tfunction: _Z13gemm88_kernelILi0EEvPK5uint4PKtS2_S4_PS0_iii(0xda)\tregister count: 128']
+   GDN in 8224x1024 x18, slices of 4096, ms: cuBLAS 24.24 | plain 21.80 | bounds2 39.47 | bounds1 22.53 | no scales (diagnosis) 20.01 | no scales, bounds2 18.38
+   GDN in 8224x1024 x18, slices of 1024, ms: cuBLAS 21.49 | plain 19.21 | bounds2 38.77 | bounds1 19.67 | no scales (diagnosis) 17.25 | no scales, bounds2 16.34
+   GDN in 8224x1024 x18, slices of 512, ms: cuBLAS 22.51 | plain 20.56 | bounds2 40.06 | bounds1 21.30 | no scales (diagnosis) 18.54 | no scales, bounds2 17.77
+   MLP up 7168x1024 x24, slices of 4096, ms: cuBLAS 29.08 | plain 25.05 | bounds2 46.77 | bounds1 26.08 | no scales (diagnosis) 22.32 | no scales, bounds2 21.37
+   MLP up 7168x1024 x24, slices of 1024, ms: cuBLAS 25.01 | plain 22.38 | bounds2 43.08 | bounds1 23.14 | no scales (diagnosis) 20.68 | no scales, bounds2 18.88
+   MLP up 7168x1024 x24, slices of 512, ms: cuBLAS 24.96 | plain 23.03 | bounds2 42.69 | bounds1 23.59 | no scales (diagnosis) 20.42 | no scales, bounds2 19.48
+   MLP down 1024x3584 x24, slices of 4096, ms: cuBLAS 12.83 | plain 15.77 | bounds2 26.69 | bounds1 15.71 | no scales (diagnosis) 14.13 | no scales, bounds2 13.80
+   MLP down 1024x3584 x24, slices of 1024, ms: cuBLAS 14.11 | plain 15.90 | bounds2 25.09 | bounds1 16.24 | no scales (diagnosis) 14.02 | no scales, bounds2 13.61
+   MLP down 1024x3584 x24, slices of 512, ms: cuBLAS 15.27 | plain 16.00 | bounds2 30.02 | bounds1 16.00 | no scales (diagnosis) 13.96 | no scales, bounds2 16.10
+   attn in 5120x1024 x6, slices of 4096, ms: cuBLAS 4.19 | plain 5.91 | bounds2 8.72 | bounds1 5.28 | no scales (diagnosis) 4.32 | no scales, bounds2 3.66
+   attn in 5120x1024 x6, slices of 1024, ms: cuBLAS 4.51 | plain 4.78 | bounds2 7.53 | bounds1 4.63 | no scales (diagnosis) 3.86 | no scales, bounds2 3.36
+   attn in 5120x1024 x6, slices of 512, ms: cuBLAS 4.28 | plain 4.82 | bounds2 8.68 | bounds1 4.45 | no scales (diagnosis) 3.90 | no scales, bounds2 3.65
+   TOTAL slices of 4096: cuBLAS 70.3 | plain 68.5 | bounds2 121.6 | bounds1 69.6 | no scales (diagnosis) 60.8 | no scales, bounds2 57.2
+   TOTAL slices of 1024: cuBLAS 65.1 | plain 62.3 | bounds2 114.5 | bounds1 63.7 | no scales (diagnosis) 55.8 | no scales, bounds2 52.2
+   TOTAL slices of 512: cuBLAS 67.0 | plain 64.4 | bounds2 121.5 | bounds1 65.3 | no scales (diagnosis) 56.8 | no scales, bounds2 57.0
+BENCHDONE

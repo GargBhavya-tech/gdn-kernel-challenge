@@ -1,0 +1,31 @@
+NVIDIA L4
+Traceback (most recent call last):
+  File "/root/handout/tools/bench_gemm88.py", line 61, in <module>
+    libs = list(ex.map(build, VARIANTS.items()))
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/usr/local/lib/python3.12/concurrent/futures/_base.py", line 619, in result_iterator
+    yield _result_or_cancel(fs.pop())
+          ^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/usr/local/lib/python3.12/concurrent/futures/_base.py", line 317, in _result_or_cancel
+    return fut.result(timeout)
+           ^^^^^^^^^^^^^^^^^^^
+  File "/usr/local/lib/python3.12/concurrent/futures/_base.py", line 449, in result
+    return self.__get_result()
+           ^^^^^^^^^^^^^^^^^^^
+  File "/usr/local/lib/python3.12/concurrent/futures/_base.py", line 401, in __get_result
+    raise self._exception
+  File "/usr/local/lib/python3.12/concurrent/futures/thread.py", line 59, in run
+    result = self.fn(*self.args, **self.kwargs)
+             ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/root/handout/tools/bench_gemm88.py", line 34, in build
+    lib = load_cuda([SRC], "g88", extra_flags=flags, build_dir=d)
+          ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/root/handout/gdnbench/cuda.py", line 44, in load_cuda
+    raise RuntimeError(f"nvcc failed:\n{' '.join(cmd)}\n{r.stderr}")
+RuntimeError: nvcc failed:
+/usr/local/cuda/bin/nvcc -O3 -std=c++17 -arch=sm_89 -shared -Xcompiler -fPIC -DG88_BOUNDS=__launch_bounds__(256,2) -o /tmp/tmp1dn5mb33/g88_b1fef6179b7b.so.tmp /root/handout/my_submission/gdn_kernels.cu
+<command-line>: error: macro names must be identifiers
+/root/handout/my_submission/gdn_kernels.cu:2079:2: error: unterminated argument list invoking macro "__launch_bounds__"
+ 2079 | }
+      |  ^
+

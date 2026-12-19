@@ -3,6 +3,76 @@
 Written 1 December 2026, after the Colab GPU limit was reached. Two kinds of evidence appear below and are kept apart:
 **measured on a GPU** (Colab T4) and **checked on this PC's CPU only** (accuracy or correctness, never speed).
 
+## 0n. Second L4 round: 12% faster end to end (Modal, 19 December)
+
+Our five kernels already move 224 to 232 GB/s at large shapes and this L4 copies at about 233 GB/s (`tools/probe_ideas.py`), so
+this round worked on the rest of the model. Logs: `notes/results/l4/20261219_*`.
+
+**Adopted:**
+
+| change | same result as before? | what it does |
+|---|---|---|
+| Last-layer cut | same math | Only the last token's logits are returned, so in the last layer the other tokens need keys and values only |
+| Sliced prefill | same math | MLP and qkv projection + convolution run 1024 rows at a time through the same buffers, which stay in the 48 MB L2 |
+| LM head at batch 1 | approximate | int4 scan of all 248,320 tokens, then int8 scores for every token within 8 logits of the best: 1.03 -> 0.60 ms |
+| int8 key/value cache | approximate | One scale per 256-number vector, with our own attention kernels |
+| gemm8tc | same weights | 16-wide tensor-core instruction, block split retuned, cuBLAS bf16 for output projections above batch 32 |
+
+Slicing feeds the last 3 rows of each slice to the next one; convolution and state match the uncut run bit for bit
+(`experiments/test_l4_decode.py`). cuBLAS may pick another kernel per slice, so logits are not bit-identical to the old ones.
+
+Old commit (334d2ef) against new, alternating on one L4, median of 3 rounds (`tools/ab_l4.py`):
+
+| scenario | old ms | new ms | gain |
+|---|---|---|---|
+| prefill 1 x 4096 | 125.548 | 116.518 | 1.078x |
+| prefill 8 x 512 | 121.316 | 112.147 | 1.082x |
+| prefill 8 x 4096 | 1020.270 | 936.714 | 1.089x |
+| decode B=1, context 4096 (per step) | 4.100 | 3.585 | 1.144x |
+| decode B=64, context 1024 (per step) | 14.147 | 11.894 | 1.189x |
+
+Geometric mean 1.12x; peak memory 6.30 -> 5.85 GiB.
+
+Full evaluation, all correct:
+
+| end to end | baseline ms | ours ms | speedup |
+|---|---|---|---|
+| prefill 1 x 4096 | 649.81 | 105.49 | 6.03x |
+| prefill 8 x 512 | 581.06 | 103.54 | 5.66x |
+| prefill 8 x 4096 | 5063.23 | 914.78 | 5.58x |
+| decode B=1 (per step) | 45.45 | 3.41 | 13.37x |
+| decode B=64 (per step) | 67.93 | 11.46 | 5.94x |
+| **geometric mean** | | | **6.85x** (was 6.04x) |
+
+The baseline itself ran 1 to 6% slower than in the previous full run, so the 1.12x above is the fair size of the gain.
+The five kernels did not get faster: 26.71x, 4.32x, 50.37x, 4.70x, 6.87x against 26.68x, 4.40x, 49.36x, 4.70x, 7.04x.
+
+**Accuracy** (limits: top-1 98%, KL 1e-2):
+
+| check | before | now |
+|---|---|---|
+| Development set, top-1 / KL | 99.47% / 9.9e-4 | 99.42% / 1.20e-3 |
+| WikiText, batch 1 | 99.27% | 99.15% |
+| WikiText, batch 2 (lowest) | 98.73% | 98.73% |
+| WikiText, batches 8 to 64 | 99.29% | 99.29% |
+
+Odd shapes, history independence, memory release and 64 x 4096 + 256 tokens pass. The kernels compile for sm_75, 80, 86, 89
+and 90. The new code has run on the L4 only, not on a T4.
+
+**Rejected after measuring:**
+
+| idea | result | why not |
+|---|---|---|
+| FP8 tensor cores for prefill | cuBLASLt 1.60 to 2.18x faster per matmul | strict top-1 at every position 93.7%, KL 1.1e-2 (our bf16 noise floor: 99.0%, 3.0e-4) |
+| FP8 on one side only | | 95.5 to 95.8% |
+| int8 x int8 prefill matmul (`experiments/gemm88.cu`) | correct; 62.3 against 65.1 ms for all matmuls | 4% of matmul time for a top-1 of at most 98.0% at every position |
+| int4 LM head without rescoring | | 89.5% top-1 |
+| int3 LM head with rescoring | | same top-1 as int4, KL 7.4e-3 |
+| Slicing the output projection | 8.50 against 6.57 ms | slower |
+| Wider shared-memory loads in gemm8tc | batch 64: 6.01 against 5.38 ms | slower |
+
+Left over: in prefill, 67 to 74% of the GPU time is still cuBLAS matmuls.
+
 ## 0m. First runs on an L4, the scoring GPU, and a new gdn_prefill kernel (Modal, 18 December)
 
 L4 (sm_89), CUDA 13.0, torch 2.14.0, native bf16. Scored shapes from GDN_GPU_and_Scoring.pdf (`tools/l4_eval.py --quick`).

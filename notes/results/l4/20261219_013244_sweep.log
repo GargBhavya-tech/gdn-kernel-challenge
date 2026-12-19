@@ -1,0 +1,126 @@
+NVIDIA L4 | torch 2.14.0+cu130 | matmul dtype torch.bfloat16 | native bf16 True
+== 1. decode, 32 steps timed together (ms per 32 steps), median of 3 rounds
+   decode B=1 ctx 4096: now: int8 gemv8          111.26 ms (3.477 per step) | last next token same as now: 1/1
+   decode B=1 ctx 4096: int8 gemm8tc             116.14 ms (3.629 per step) | last next token same as now: 1/1
+   decode B=1 ctx 4096: cuBLAS bf16              179.39 ms (5.606 per step) | last next token same as now: 1/1
+   decode B=64 ctx 1024: now: cuBLAS bf16         388.48 ms (12.140 per step) | last next token same as now: 64/64
+   decode B=64 ctx 1024: LM head int8 gemm8tc     395.69 ms (12.365 per step) | last next token same as now: 64/64
+   decode B=64 ctx 1024: all int8 gemm8tc         388.59 ms (12.143 per step) | last next token same as now: 64/64
+== 2. profiles (decode steps outside the CUDA graph: same kernels, real durations)
+USDT:2026-12-18 20:04:11 36:36 SyncActivityProfilerHandler.cpp:39] profiler_start
+USDT:2026-12-18 20:04:11 36:36 SyncActivityProfilerHandler.cpp:46] profiler_stop
+== decode step B=1, context 4096: 3.27 ms of GPU kernels per call
+   our kernels 2.47 ms (76%) | other 0.78 ms (24%) | attention 0.02 ms (1%)
+      2.227 ms  x96   our kernels void gemv8_one_kernel<0>(uint4 const*, unsigned short const*, unsigned long long const*, unsigned short*, int)
+      0.523 ms  x1    other       head4_scan_kernel(uint4 const*, unsigned short const*, unsigned long long const*, unsigned short*, int*, int)
+      0.112 ms  x18   our kernels void gdn_layer_kernel<0>(unsigned short const*, unsigned long long*, unsigned long long const*, float const*, 
+      0.078 ms  x49   our kernels void add_norm_kernel<0>(unsigned long long*, unsigned long long const*, unsigned long long const*, unsigned lo
+      0.076 ms  x1    other       head4_rescore_kernel(uint4 const*, unsigned short const*, uint4 const*, unsigned short*, int const*, int, int,
+      0.074 ms  x6    other       void attn8_score_kernel<0>(unsigned long long const*, uint4 const*, float const*, long long const*, float*, in
+      0.074 ms  x6    other       attn8_value_kernel(float const*, uint4 const*, float const*, long long const*, float4*, int)
+      0.032 ms  x24   our kernels void swiglu_kernel<0>(unsigned long long const*, unsigned long long*, unsigned long)
+      0.021 ms  x6    other       void attn8_sum_kernel<0>(float4 const*, unsigned long long*, int)
+      0.020 ms  x6    attention   void at::native::(anonymous namespace)::cunn_SoftMaxForwardReg<float, float, float, at::native::(anonymous nam
+      0.014 ms  x6    our kernels void attn_qkv_kernel<0, 0, 1>(unsigned long long const*, unsigned long long const*, unsigned long long const*,
+      0.009 ms  x6    our kernels void attn_gate_kernel<0>(unsigned long long const*, unsigned long long const*, unsigned long long*, int, unsig
+      0.003 ms  x1    other       void at::native::(anonymous namespace)::indexSelectSmallIndex<c10::Half, long, unsigned int, 2, 2, -2>(at::cud
+      0.003 ms  x1    other       void at::native::unrolled_elementwise_kernel<at::native::direct_copy_kernel_cuda(at::TensorIteratorBase&)::{la
+      0.003 ms  x1    other       void at::native::unrolled_elementwise_kernel<at::native::direct_copy_kernel_cuda(at::TensorIteratorBase&)::{la
+      0.001 ms  x1    other       void at::native::vectorized_elementwise_kernel<2, at::native::FillFunctor<long>, std::array<char*, 1ul>, false
+      0.001 ms  x1    other       void at::native::vectorized_elementwise_kernel<2, at::native::CUDAFunctorOnSelf_add<long>, std::array<char*, 2
+      0.000 ms  x1    other       Memset (Device)
+USDT:2026-12-18 20:04:13 36:36 SyncActivityProfilerHandler.cpp:39] profiler_start
+USDT:2026-12-18 20:04:13 36:36 SyncActivityProfilerHandler.cpp:46] profiler_stop
+== decode step B=64, context 1024: 11.90 ms of GPU kernels per call
+   our kernels 9.93 ms (84%) | other 1.91 ms (16%) | attention 0.05 ms (0%)
+      4.607 ms  x96   our kernels void gemm8tc_kernel<0, 8, 1>(unsigned int const*, unsigned short const*, unsigned short const*, unsigned short
+      3.800 ms  x18   our kernels void gdn_layer_kernel<0>(unsigned short const*, unsigned long long*, unsigned long long const*, float const*, 
+      1.296 ms  x1    our kernels void gemm8tc_kernel<1, 8, 2>(unsigned int const*, unsigned short const*, unsigned short const*, unsigned short
+      0.961 ms  x6    other       void attn8_score_kernel<0>(unsigned long long const*, uint4 const*, float const*, long long const*, float*, in
+      0.875 ms  x6    other       attn8_value_kernel(float const*, uint4 const*, float const*, long long const*, float4*, int)
+      0.127 ms  x49   our kernels void add_norm_kernel<0>(unsigned long long*, unsigned long long const*, unsigned long long const*, unsigned lo
+      0.060 ms  x24   our kernels void swiglu_kernel<0>(unsigned long long const*, unsigned long long*, unsigned long)
+      0.055 ms  x6    attention   void (anonymous namespace)::softmax_warp_forward<float, float, float, 11, false, false, 32>(float*, float cons
+      0.029 ms  x6    other       void attn8_sum_kernel<0>(float4 const*, unsigned long long*, int)
+      0.027 ms  x1    other       void at::native::_scatter_gather_elementwise_kernel<128, 8, at::native::_cuda_scatter_gather_internal_kernel<f
+      0.023 ms  x6    our kernels void attn_gate_kernel<0>(unsigned long long const*, unsigned long long const*, unsigned long long*, int, unsig
+      0.021 ms  x6    our kernels void attn_qkv_kernel<0, 0, 1>(unsigned long long const*, unsigned long long const*, unsigned long long const*,
+      0.005 ms  x1    other       void at::native::elementwise_kernel<128, 4, at::native::gpu_kernel_impl_nocast<at::native::direct_copy_kernel_
+      0.004 ms  x1    other       void at::native::unrolled_elementwise_kernel<at::native::direct_copy_kernel_cuda(at::TensorIteratorBase&)::{la
+      0.004 ms  x1    other       void at::native::unrolled_elementwise_kernel<at::native::direct_copy_kernel_cuda(at::TensorIteratorBase&)::{la
+      0.002 ms  x1    other       void at::native::vectorized_elementwise_kernel<2, at::native::FillFunctor<long>, std::array<char*, 1ul>, false
+      0.002 ms  x1    other       void at::native::vectorized_elementwise_kernel<2, at::native::CUDAFunctorOnSelf_add<long>, std::array<char*, 2
+USDT:2026-12-18 20:04:14 36:36 SyncActivityProfilerHandler.cpp:39] profiler_start
+USDT:2026-12-18 20:04:14 36:36 SyncActivityProfilerHandler.cpp:46] profiler_stop
+== prefill 1x4096: 110.09 ms of GPU kernels per call
+   matmul 73.82 ms (67%) | our kernels 26.37 ms (24%) | attention 7.52 ms (7%) | other 2.37 ms (2%)
+     64.479 ms  x280  matmul      ampere_bf16_s1688gemm_bf16_128x128_ldg8_f2f_stages_32x1_nn
+     12.219 ms  x18   our kernels void gdn_pipe_kernel<4, 8, 0>(uint4 const*, unsigned short const*, unsigned short const*, float const*, float 
+      7.515 ms  x5    attention   void pytorch_flash::flash_fwd_kernel<Flash_fwd_kernel_traits<256, 64, 64, 4, false, false, cutlass::bfloat16_t
+      6.924 ms  x23   matmul      ampere_bf16_s1688gemm_bf16_128x128_ldg8_f2f_stages_32x1_tn
+      3.645 ms  x72   our kernels void conv1d_prefill_kernel<0>(unsigned long long const*, uint4 const*, unsigned long long*, uint4*, int, int, 
+      3.415 ms  x49   our kernels void add_norm_kernel<0>(unsigned long long*, unsigned long long const*, unsigned long long const*, unsigned lo
+      2.776 ms  x93   our kernels void swiglu_kernel<0>(unsigned long long const*, unsigned long long*, unsigned long)
+      2.702 ms  x18   our kernels void gated_rmsnorm_kernel<0>(unsigned long long const*, unsigned long long const*, float4 const*, unsigned lon
+      2.176 ms  x1    matmul      std::enable_if<!(false), void>::type internal::gemvx::kernel<long, long, __half, __half, __half, float, false,
+      1.164 ms  x1    other       void at::native::_scatter_gather_elementwise_kernel<128, 8, at::native::_cuda_scatter_gather_internal_kernel<f
+      0.867 ms  x6    our kernels void attn_qkv_kernel<0, 0, 0>(unsigned long long const*, unsigned long long const*, unsigned long long const*,
+      0.722 ms  x10   other       void at::native::elementwise_kernel<128, 4, at::native::gpu_kernel_impl_nocast<at::native::direct_copy_kernel_
+      0.702 ms  x6    our kernels void attn_gate_kernel<0>(unsigned long long const*, unsigned long long const*, unsigned long long*, int, unsig
+      0.155 ms  x116  other       Memset (Device)
+      0.139 ms  x1    other       void at::native::elementwise_kernel<128, 4, at::native::gpu_kernel_impl_nocast<at::native::direct_copy_kernel_
+      0.129 ms  x2    matmul      std::enable_if<!(false), void>::type internal::gemvx::kernel<int, int, __nv_bfloat16, __nv_bfloat16, __nv_bflo
+      0.104 ms  x54   other       Memcpy DtoD (Device -> Device)
+      0.047 ms  x1    our kernels void attn_qkv_kernel<0, 8, 0>(unsigned long long const*, unsigned long long const*, unsigned long long const*,
+      0.046 ms  x1    matmul      void cutlass::Kernel2<cutlass_80_wmma_tensorop_bf16_s161616gemm_bf16_32x32_128x2_nn_align8>(cutlass_80_wmma_te
+      0.038 ms  x1    other       void at::native::unrolled_elementwise_kernel<at::native::direct_copy_kernel_cuda(at::TensorIteratorBase&)::{la
+USDT:2026-12-18 20:04:14 36:36 SyncActivityProfilerHandler.cpp:39] profiler_start
+USDT:2026-12-18 20:04:14 36:36 SyncActivityProfilerHandler.cpp:46] profiler_stop
+== prefill 8x512: 103.21 ms of GPU kernels per call
+   matmul 76.77 ms (74%) | our kernels 22.71 ms (22%) | other 2.31 ms (2%) | attention 1.42 ms (1%)
+     67.189 ms  x280  matmul      ampere_bf16_s1688gemm_bf16_128x128_ldg8_f2f_stages_32x1_nn
+      7.732 ms  x18   our kernels void gdn_pipe_kernel<8, 4, 0>(uint4 const*, unsigned short const*, unsigned short const*, float const*, float 
+      7.241 ms  x23   matmul      ampere_bf16_s1688gemm_bf16_128x128_ldg8_f2f_stages_32x1_tn
+      3.780 ms  x49   our kernels void add_norm_kernel<0>(unsigned long long*, unsigned long long const*, unsigned long long const*, unsigned lo
+      3.737 ms  x72   our kernels void conv1d_prefill_kernel<0>(unsigned long long const*, uint4 const*, unsigned long long*, uint4*, int, int, 
+      3.022 ms  x18   our kernels void gated_rmsnorm_kernel<0>(unsigned long long const*, unsigned long long const*, float4 const*, unsigned lon
+      2.863 ms  x93   our kernels void swiglu_kernel<0>(unsigned long long const*, unsigned long long*, unsigned long)
+      2.070 ms  x1    matmul      void cutlass::Kernel2<cutlass_80_tensorop_f16_s16816gemm_relu_f16_128x64_64x3_nn_align8>(cutlass_80_tensorop_f
+      1.413 ms  x5    attention   void pytorch_flash::flash_fwd_kernel<Flash_fwd_kernel_traits<256, 64, 64, 4, false, false, cutlass::bfloat16_t
+      1.117 ms  x1    other       void at::native::_scatter_gather_elementwise_kernel<128, 8, at::native::_cuda_scatter_gather_internal_kernel<f
+      0.810 ms  x6    our kernels void attn_qkv_kernel<0, 0, 0>(unsigned long long const*, unsigned long long const*, unsigned long long const*,
+      0.784 ms  x12   other       void at::native::elementwise_kernel<128, 4, at::native::gpu_kernel_impl_nocast<at::native::direct_copy_kernel_
+      0.726 ms  x6    our kernels void attn_gate_kernel<0>(unsigned long long const*, unsigned long long const*, unsigned long long*, int, unsig
+      0.166 ms  x2    matmul      void cutlass::Kernel2<cutlass_80_wmma_tensorop_bf16_s161616gemm_bf16_32x32_32x1_nn_align8>(cutlass_80_wmma_ten
+      0.159 ms  x116  other       Memset (Device)
+      0.149 ms  x1    other       void at::native::elementwise_kernel<128, 4, at::native::gpu_kernel_impl_nocast<at::native::direct_copy_kernel_
+      0.043 ms  x1    matmul      void cutlass::Kernel2<cutlass_80_tensorop_s16816gemm_bf16_64x64_32x6_nn_align8>(cutlass_80_tensorop_s16816gemm
+      0.042 ms  x1    our kernels void attn_qkv_kernel<0, 8, 0>(unsigned long long const*, unsigned long long const*, unsigned long long const*,
+      0.040 ms  x1    other       void at::native::unrolled_elementwise_kernel<at::native::direct_copy_kernel_cuda(at::TensorIteratorBase&)::{la
+      0.038 ms  x18   other       void at::native::vectorized_elementwise_kernel<4, at::native::FillFunctor<c10::BFloat16>, std::array<char*, 1u
+USDT:2026-12-18 20:04:17 36:36 SyncActivityProfilerHandler.cpp:39] profiler_start
+USDT:2026-12-18 20:04:18 36:36 SyncActivityProfilerHandler.cpp:46] profiler_stop
+== prefill 8x4096: 861.56 ms of GPU kernels per call
+   matmul 587.39 ms (68%) | our kernels 204.07 ms (24%) | attention 57.47 ms (7%) | other 12.63 ms (1%)
+    531.699 ms  x2072 matmul      ampere_bf16_s1688gemm_bf16_128x128_ldg8_f2f_stages_32x1_nn
+     57.460 ms  x5    attention   void pytorch_flash::flash_fwd_kernel<Flash_fwd_kernel_traits<256, 64, 64, 4, false, false, cutlass::bfloat16_t
+     56.900 ms  x18   our kernels void gdn_pipe_kernel<8, 4, 0>(uint4 const*, unsigned short const*, unsigned short const*, float const*, float 
+     53.068 ms  x23   matmul      void cutlass::Kernel2<cutlass_80_tensorop_bf16_s16816gemm_relu_bf16_256x128_32x3_tn_align8>(cutlass_80_tensoro
+     50.556 ms  x49   our kernels void add_norm_kernel<0>(unsigned long long*, unsigned long long const*, unsigned long long const*, unsigned lo
+     34.515 ms  x576  our kernels void conv1d_prefill_kernel<0>(unsigned long long const*, uint4 const*, unsigned long long*, uint4*, int, int, 
+     30.090 ms  x18   our kernels void gated_rmsnorm_kernel<0>(unsigned long long const*, unsigned long long const*, float4 const*, unsigned lon
+     14.445 ms  x737  our kernels void swiglu_kernel<0>(unsigned long long const*, unsigned long long*, unsigned long)
+      8.984 ms  x6    our kernels void attn_qkv_kernel<0, 0, 0>(unsigned long long const*, unsigned long long const*, unsigned long long const*,
+      8.036 ms  x6    our kernels void attn_gate_kernel<0>(unsigned long long const*, unsigned long long const*, unsigned long long*, int, unsig
+      6.843 ms  x12   other       void at::native::elementwise_kernel<128, 4, at::native::gpu_kernel_impl_nocast<at::native::direct_copy_kernel_
+      2.093 ms  x1    other       void at::native::_scatter_gather_elementwise_kernel<128, 8, at::native::_cuda_scatter_gather_internal_kernel<f
+      2.030 ms  x1    matmul      void cutlass::Kernel2<cutlass_80_tensorop_f16_s16816gemm_relu_f16_128x64_64x3_nn_align8>(cutlass_80_tensorop_f
+      1.233 ms  x1    other       void at::native::elementwise_kernel<128, 4, at::native::gpu_kernel_impl_nocast<at::native::direct_copy_kernel_
+      0.991 ms  x736  other       Memset (Device)
+      0.854 ms  x432  other       Memcpy DtoD (Device -> Device)
+      0.556 ms  x1    other       void at::native::unrolled_elementwise_kernel<at::native::direct_copy_kernel_cuda(at::TensorIteratorBase&)::{la
+      0.543 ms  x1    our kernels void attn_qkv_kernel<0, 8, 0>(unsigned long long const*, unsigned long long const*, unsigned long long const*,
+      0.199 ms  x1    matmul      void cutlass::Kernel2<cutlass_80_wmma_tensorop_bf16_s161616gemm_bf16_32x32_128x2_nn_align8>(cutlass_80_wmma_te
+      0.166 ms  x1    matmul      void cutlass::Kernel2<cutlass_80_wmma_tensorop_bf16_s161616gemm_bf16_32x32_32x1_tn_align8>(cutlass_80_wmma_ten
+peak memory 5.85 GiB
+SWEEPDONE

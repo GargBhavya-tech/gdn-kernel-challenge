@@ -1,0 +1,10 @@
+Using the latest cached version of the dataset since Salesforce/wikitext couldn't be found on the Hugging Face Hub (offline mode is enabled).
+Found the latest cached dataset configuration 'wikitext-2-raw-v1' at /models/hf/datasets/Salesforce___wikitext/wikitext-2-raw-v1/0.0.0/b08601e04326c79dfdd32d625aee71d232d685c3 (last modified on Fri Dec 18 17:55:31 2026).
+NVIDIA L4 matmul dtype torch.bfloat16
+B=1 T=1      top1 0.9909 (14 of 1536 wrong) KL 2.83e-03 max 2.52e-02
+B=1 T=3      top1 0.9909 (14 of 1536 wrong) KL 2.83e-03 max 1.67e-02
+B=1 T=64     top1 0.9909 (14 of 1536 wrong) KL 2.51e-03 max 2.23e-02
+B=1 T=512    top1 0.9935 (10 of 1536 wrong) KL 2.26e-03 max 2.37e-02
+B=1 T=2048   top1 0.9915 (13 of 1536 wrong) KL 2.21e-03 max 2.39e-02
+B=2 T=256    top1 0.9873 (26 of 2048 wrong) KL 1.23e-03 max 3.08e-02
+all B=1      top1 0.9915 (65 of 7680 wrong)

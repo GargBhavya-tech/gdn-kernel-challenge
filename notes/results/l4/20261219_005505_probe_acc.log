@@ -1,0 +1,40 @@
+NVIDIA L4 1860 MHz, 2040 MHz, 65.75, 37.14 W
+== prefill
+Using the latest cached version of the dataset since Salesforce/wikitext couldn't be found on the Hugging Face Hub (offline mode is enabled).
+Found the latest cached dataset configuration 'wikitext-2-raw-v1' at /models/hf/datasets/Salesforce___wikitext/wikitext-2-raw-v1/0.0.0/b08601e04326c79dfdd32d625aee71d232d685c3 (last modified on Fri Dec 18 17:55:31 2026).
+   (reference: our own bf16 prefill)
+   prefill fp32 matmuls (noise floor)                     strict top-1 0.9901  KL 3.00e-04  (16384 positions)
+   prefill W fp8, x bf16                                  strict top-1 0.9577  KL 5.90e-03  (16384 positions)
+   prefill W int8 per 64, x bf16                          strict top-1 0.9834  KL 8.07e-04  (16384 positions)
+   prefill W bf16, x fp8                                  strict top-1 0.9549  KL 5.82e-03  (16384 positions)
+   prefill W fp8, x fp8                                   strict top-1 0.9373  KL 1.14e-02  (16384 positions)
+   prefill W int8 per 64, x fp8                           strict top-1 0.9552  KL 6.21e-03  (16384 positions)
+   prefill W int8 per row, x int8 per token               strict top-1 0.9330  KL 1.47e-02  (16384 positions)
+   prefill W int8 per 32, x int8 per 32                   strict top-1 0.9797  KL 1.39e-03  (16384 positions)
+   prefill W int8 per 64, x int8 per 64                   strict top-1 0.9737  KL 1.94e-03  (16384 positions)
+   prefill W int8 per 128, x int8 per 128                 strict top-1 0.9690  KL 2.83e-03  (16384 positions)
+   prefill W int8 per 256, x int8 per 256                 strict top-1 0.9636  KL 4.11e-03  (16384 positions)
+   prefill W, x int8 per 64, only mlp+down                strict top-1 0.9832  KL 9.37e-04  (16384 positions)
+   prefill W, x int8 per 64, only proj+out                strict top-1 0.9795  KL 1.41e-03  (16384 positions)
+   prefill W, x int8 per 64, only mlp                     strict top-1 0.9856  KL 6.32e-04  (16384 positions)
+   prefill W, x int8 per 64, only down                    strict top-1 0.9860  KL 6.15e-04  (16384 positions)
+   prefill W, x int8 per 64, only proj                    strict top-1 0.9858  KL 5.95e-04  (16384 positions)
+   prefill W, x int8 per 64, only out                     strict top-1 0.9813  KL 1.13e-03  (16384 positions)
+== decode
+Using the latest cached version of the dataset since Salesforce/wikitext couldn't be found on the Hugging Face Hub (offline mode is enabled).
+Found the latest cached dataset configuration 'wikitext-2-raw-v1' at /models/hf/datasets/Salesforce___wikitext/wikitext-2-raw-v1/0.0.0/b08601e04326c79dfdd32d625aee71d232d685c3 (last modified on Fri Dec 18 17:55:31 2026).
+   decode as it is, batch 1-2                                  top-1 0.9934 (27 of 4096) KL 1.09e-03
+   decode LM head int4 per 64, best 0 again in int8            top-1 0.8953 (429 of 4096) KL 3.20e-02
+   decode LM head int4 per 64, best 64 again in int8           top-1 0.9934 (27 of 4096) KL 5.18e-03
+   decode LM head int4 per 64, best 512 again in int8          top-1 0.9934 (27 of 4096) KL 2.47e-03
+   decode LM head int4 per 32, best 64 again in int8           top-1 0.9934 (27 of 4096) KL 4.33e-03
+   decode LM head int4 per 32, best 512 again in int8          top-1 0.9934 (27 of 4096) KL 2.19e-03
+   decode LM head int3 per 32, best 512 again in int8          top-1 0.9934 (27 of 4096) KL 7.44e-03
+   decode as it is, batch 8-64                                 top-1 0.9926 (102 of 13824) KL 1.06e-03
+   decode key/value cache int8 per 256, batch 8-64             top-1 0.9905 (131 of 13824) KL 1.24e-03
+   decode key/value cache int8 per 256, batch 1-2              top-1 0.9905 (39 of 4096) KL 1.25e-03
+   decode key/value cache int8 per 64, batch 8-64              top-1 0.9918 (113 of 13824) KL 1.15e-03
+   decode key/value cache int8 per 64, batch 1-2               top-1 0.9907 (38 of 4096) KL 1.19e-03
+PROBEDONE 2040 MHz, 2040 MHz, 74.97, 48.28 W
+
+[killed after 1500 s]
