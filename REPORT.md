@@ -5,13 +5,15 @@ Written 1 December 2026, after the Colab GPU limit was reached. Two kinds of evi
 
 ## 0q. Faster gdn_prefill for one sequence (Modal L4, 19 December)
 
-Full evaluation: `gdn_prefill` 1 x 16384 **1.633 to 1.492 ms, 58.97x to 62.33x**; 64 x 512 unchanged (2.647 to 2.655 ms); the kernel
-50.74x to 52.24x. Same errors as before (o 3.6e-3, state 2.7e-3), all 18 real layers and the audit pass. About 8 minutes of L4 time.
+`gdn_prefill` 1 x 16384 in the official evaluation, two steps: **1.633 to 1.492 to 1.420 ms, 58.97x to 62.33x to 63.99x**. 64 x 512 is
+unchanged (2.647, 2.655, 2.648 ms); the kernel 50.74x to 52.24x to 52.70x. Same errors as before (o 3.6e-3, state 2.7e-3), all 18 real
+layers and the audit pass. About 18 minutes of L4 time.
 
-End to end this run gave 7.15x, against 7.31x and 7.18x before. The decode code did not change and was about 1% slower in this run, and
-three of the five baselines were faster, so we read this as variation between runs: 7.15 to 7.31x. Top-1 99.42%, KL 1.03e-3.
+End to end the first step gave 7.15x, against 7.31x and 7.18x before. That is variation between runs. Old (`9a04239`) against the first
+step on one L4, alternating, medians of 3 rounds: prefill 1.009x, 1.006x, 1.004x, decode 0.996x, 1.002x, so 0.3% faster on average and
+not slower. Top-1 99.42%, KL 1.03e-3. The second step was not timed end to end.
 
-Three changes, the same math. Measured with `tools/tune_pipe.py new`, random order, medians of 30, ms:
+First step: three changes, the same math. Measured with `tools/tune_pipe.py new`, random order, medians of 30, ms:
 
 | version | 1 x 16384 | 1 x 4096 | 8 x 512 | 64 x 512 |
 |---|---|---|---|---|
@@ -19,7 +21,7 @@ Three changes, the same math. Measured with `tools/tune_pipe.py new`, random ord
 | block inverse | 1.909 | 0.478 | 0.375 | 2.486 |
 | wide loads, all | 2.001 | 0.504 | 0.379 | 2.567 |
 | both | 1.852 | 0.465 | 0.375 | 2.513 |
-| **both, and three Gram tiles (used now)** | **1.793** | **0.451** | 0.374 | 2.507 |
+| **both, and three Gram tiles** | **1.793** | **0.451** | 0.374 | 2.507 |
 
 - **Block inverse.** L = [A 0; B C] in 8 x 8 blocks. The helper solves for inv(A), inv(C) and -inv(C) B at the same time, 7 serial steps
   instead of 15. The state warps then do their two multiplies one after the other: U0 = r0 inv(A)^T, then U1 from [U0, r1].
@@ -27,7 +29,13 @@ Three changes, the same math. Measured with `tools/tune_pipe.py new`, random ord
 - **Wide loads.** One 16-byte load replaces four 4-byte loads, by reordering the key dimensions. Alone it gains nothing.
 - **Three tiles.** The coefficients use only t >= s, so one quarter of K K^T and Q K^T was computed for nothing.
 
-**Not used** (`experiments/pipe_variants.py`), 1 x 16384 against 1.852 for both: loading a and b one chunk earlier 2.409; spreading
+**Second step: constants.** `A_log` and `dt` of the head were read again, and exp(A_log) computed again, in every chunk. Now once, before the
+loop. In one run (`tools/tune_pipe.py more`): 1 x 16384 1.924 to 1.851 ms, 1 x 4096 0.487 to 0.469, 64 x 512 2.683 to 2.630.
+
+**Not used,** same run, 1 x 16384 against 1.924: scalars on an idle warp 1.914 (no gain on top of the constants: 1.853); four shorter
+multiply chains 1.939; each Gram tile split over two warps 1.934 to 2.007.
+
+**Also not used** (`experiments/pipe_variants.py`), 1 x 16384 against 1.852 for both: loading a and b one chunk earlier 2.409; spreading
 the helper work over the four schedulers 1.867.
 
 **What is left** (`tools/tune_pipe.py left`, on top of both, before the three tiles): at 64 x 512 removing any helper work changes nothing

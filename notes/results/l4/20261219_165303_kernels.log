@@ -1,0 +1,28 @@
+evaluating: /root/handout/my_submission
+kernels provided: ['conv1d_prefill', 'conv1d_decode', 'gdn_prefill', 'gdn_decode', 'gated_rmsnorm']
+backbone: the submission`s Backbone class
+
+[conv1d_prefill] correctness: 9/9 cases passed
+[conv1d_prefill]    64x512: baseline   96.5652 ms   submission    3.5452 ms     27.24x
+[conv1d_prefill]   1x16384: baseline   48.3215 ms   submission    1.8371 ms     26.30x
+[conv1d_decode] correctness: 10/10 cases passed
+[conv1d_decode]       512: baseline    1.5688 ms   submission    0.2755 ms      5.70x
+[conv1d_decode]        64: baseline    0.1321 ms   submission    0.0415 ms      3.19x
+[gdn_prefill] correctness: 9/9 cases passed
+[gdn_prefill]    64x512: baseline  114.9204 ms   submission    2.6481 ms     43.40x
+[gdn_prefill]   1x16384: baseline   90.8820 ms   submission    1.4203 ms     63.99x
+[gdn_decode] correctness: 10/10 cases passed
+[gdn_decode]       512: baseline   22.8516 ms   submission    4.8000 ms      4.76x
+[gdn_decode]        64: baseline    2.7965 ms   submission    0.6011 ms      4.65x
+[gated_rmsnorm] correctness: 14/14 cases passed
+[gated_rmsnorm]   1048576: baseline   37.7108 ms   submission    3.4662 ms     10.88x
+[gated_rmsnorm]      1024: baseline    0.0410 ms   submission    0.0092 ms      4.44x
+
+=============================== RESULTS ===============================
+kernel          status          speedup
+conv1d_prefill  correct          26.77x
+conv1d_decode   correct           4.26x
+gdn_prefill     correct          52.70x
+gdn_decode      correct           4.71x
+gated_rmsnorm   correct           6.95x
+report: /tmp/kernels.json   (15.1 s)

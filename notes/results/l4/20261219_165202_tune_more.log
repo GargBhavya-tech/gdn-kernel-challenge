@@ -1,0 +1,53 @@
+_Z15gdn_pipe_kernelILi4ELi8ELi0EEvPK5uint4PKtS4_PKfS6_PfPS0_iiii instructions 1504, spills 0, shared 149, mma 60
+_Z15gdn_pipe_kernelILi4ELi8ELi1EEvPK5uint4PKtS4_PKfS6_PfPS0_iiii instructions 1808, spills 0, shared 149, mma 120
+_Z15gdn_pipe_kernelILi8ELi4ELi0EEvPK5uint4PKtS4_PKfS6_PfPS0_iiii instructions 1744, spills 4, shared 176, mma 60
+_Z15gdn_pipe_kernelILi8ELi4ELi1EEvPK5uint4PKtS4_PKfS6_PfPS0_iiii instructions 2112, spills 2, shared 176, mma 120
+1x16384 1485 MHz, 6251 MHz, 37.77 W, 64.12
+  three tiles                              vt4b 1.924
+  constants                                vt4b 1.851
+  scalars on 6                             vt4b 1.914
+  four chains                              vt4b 1.939
+  split gram                               vt4b 2.007
+  split, inverse last                      vt4b 1.934
+  constants, scalars                       vt4b 1.853
+  constants, scalars, chains               vt4b 1.873
+  constants, scalars, split                vt4b 1.984
+  constants, scalars, split, last          vt4b 1.919
+  before                                   vt4b 2.143
+1x4096 1470 MHz, 6251 MHz, 60.98 W, 62.19
+  three tiles                              vt4b 0.487
+  constants                                vt4b 0.469
+  scalars on 6                             vt4b 0.487
+  four chains                              vt4b 0.493
+  split gram                               vt4b 0.507
+  split, inverse last                      vt4b 0.490
+  constants, scalars                       vt4b 0.469
+  constants, scalars, chains               vt4b 0.476
+  constants, scalars, split                vt4b 0.503
+  constants, scalars, split, last          vt4b 0.485
+  before                                   vt4b 0.540
+8x512 1365 MHz, 6251 MHz, 69.51 W, 64.47
+  three tiles                              vt8b 0.376
+  constants                                vt8b 0.374
+  scalars on 6                             vt8b 0.378
+  four chains                              vt8b 0.373
+  split gram                               vt8b 0.375
+  split, inverse last                      vt8b 0.374
+  constants, scalars                       vt8b 0.376
+  constants, scalars, chains               vt8b 0.370
+  constants, scalars, split                vt8b 0.372
+  constants, scalars, split, last          vt8b 0.371
+  before                                   vt8b 0.379
+64x512 885 MHz, 6251 MHz, 70.28 W, 64.47
+  three tiles                              vt8b 2.683
+  constants                                vt8b 2.630
+  scalars on 6                             vt8b 2.681
+  four chains                              vt8b 2.578
+  split gram                               vt8b 2.685
+  split, inverse last                      vt8b 2.634
+  constants, scalars                       vt8b 2.628
+  constants, scalars, chains               vt8b 2.623
+  constants, scalars, split                vt8b 2.664
+  constants, scalars, split, last          vt8b 2.620
+  before                                   vt8b 2.794
+TUNEDONE
