@@ -1,5 +1,6 @@
 // CUDA kernels for the five Gated DeltaNet slots of Qwen3.5-0.8B.
-// Fixed sizes: H = 16 heads, D = 128, C = 3*H*D = 6144 channels, K = 4. bf16 in/out, fp32 arithmetic throughout.
+// Fixed sizes: H = 16 heads, D = 128, C = 3*H*D = 6144 channels, K = 4. bf16 in/out. Arithmetic is fp32, except in the
+// tensor-core (mma) kernels: their operands are bf16 or fp16 and their sums fp32.
 //
 // Kernels marked template <int F> are shared with the backbone, where projections are fused and may be computed in fp16
 // on GPUs without native bf16 (F = 1; F = 0 is bf16). fp16 values are rounded to bf16 on load, so the arithmetic that
@@ -459,15 +460,17 @@ __global__ void swiglu_kernel(const u64* __restrict__ in, u64* __restrict__ out,
 
 // Gated DeltaNet decode with deferred state writes. The state of a head is
 //     S = cs[v] * Sq[k, v] + sum_j om[j] * pk[j, k] * pd[j, v]
-// Sq: fp16 base, every column scaled to [-1, 1]; cs: the fp32 column scales; pk (raw bf16 k), pd (fp32 delta), om: up to
+// Sq: 10-bit integers, -511 to 511, packed as below; cs: the fp32 column scales; pk (raw bf16 k), pd (fp32 delta), om: up to
 // LAZY pending rank-1 updates. A step only decays cs and om and appends one update. Every LAZY-th step of a layer folds
 // the pending updates into Sq; layers have different phases, so every step costs the same. om = 0 marks unused entries.
 constexpr int LAZY = 9;
-typedef u16 state_t;                 // base format: fp16
-__device__ __forceinline__ float st_load(state_t x) { return half_bits(x); }
-__device__ __forceinline__ state_t st_store(float x) { return __half_as_ushort(__float2half(x)); }
+// One 32-bit word holds rows 3m, 3m + 1, 3m + 2 of a column, so a head is [43][128] words, a third less than in fp16, and
+// every load of a warp is one full 128-byte line. The fields hold value + 512.
+constexpr int SW = (D + 2) / 3;
+__device__ __forceinline__ float st_get(u32 w, int j) { return (float)((int)(w >> (10 * j) & 0x3ffu) - 512); }
+__device__ __forceinline__ u32 st_put(float x, int j) { return (u32)(__float2int_rn(x) + 512) << (10 * j); }
 
-__global__ void gdn_pack_kernel(const float* __restrict__ S, state_t* __restrict__ Sq, float* __restrict__ cs,
+__global__ void gdn_pack_kernel(const float* __restrict__ S, u32* __restrict__ Sq, float* __restrict__ cs,
                                 float* __restrict__ om) {
     const size_t idx = blockIdx.x;
     const int t = threadIdx.x;
@@ -476,10 +479,15 @@ __global__ void gdn_pack_kernel(const float* __restrict__ S, state_t* __restrict
     for (int i = 0; i < D; ++i) s[i] = S[idx * D * D + i * D + t];
 #pragma unroll
     for (int i = 0; i < D; ++i) mx = fmaxf(mx, fabsf(s[i]));
-    const float inv = mx > 1e-30f ? 1.f / mx : 0.f;
+    const float inv = mx > 1e-30f ? 511.f / mx : 0.f;
 #pragma unroll
-    for (int i = 0; i < D; ++i) Sq[idx * D * D + i * D + t] = st_store(s[i] * inv);
-    cs[idx * D + t] = mx;
+    for (int m = 0; m < SW; ++m) {
+        u32 x = 0u;
+#pragma unroll
+        for (int j = 0; j < 3; ++j) x |= st_put(3 * m + j < D ? s[3 * m + j] * inv : 0.f, j);
+        Sq[(idx * SW + m) * D + t] = x;
+    }
+    cs[idx * D + t] = mx * (1.f / 511.f);
     if (t < LAZY) om[idx * LAZY + t] = 0.f;
 }
 
@@ -501,7 +509,7 @@ __device__ __forceinline__ float conv_step(const u16* p, u64* state, const u64* 
 
 template <int F>
 __global__ void gdn_layer_kernel(const u16* __restrict__ p, u64* __restrict__ conv, const u64* __restrict__ conv_w,
-                                 const float* __restrict__ A_log, const float* __restrict__ dt, state_t* __restrict__ Sq,
+                                 const float* __restrict__ A_log, const float* __restrict__ dt, u32* __restrict__ Sq,
                                  float* __restrict__ cs, u16* __restrict__ pk, float* __restrict__ pd, float* __restrict__ om,
                                  const long long* __restrict__ pos, const float* __restrict__ norm_w, u16* __restrict__ y,
                                  int phase, float eps) {
@@ -516,14 +524,15 @@ __global__ void gdn_layer_kernel(const u16* __restrict__ p, u64* __restrict__ co
     const u16* row = p + bi * 8224;
     const int col = h * D + t;
     u64* cst = conv + bi * 6144 + col;
-    state_t* sp = Sq + idx * D * D + t;
+    u32* sp = Sq + idx * SW * D + t;
     u16* kp = pk + idx * LAZY * D + t;
     float* dp = pd + idx * LAZY * D + t;
     const int slot = (int)((*pos + phase) % LAZY);
 
-    float s[D], kj[LAZY], dj[LAZY], w[LAZY], acc[3 + 2 * LAZY];
+    float kj[LAZY], dj[LAZY], w[LAZY], acc[3 + 2 * LAZY];
+    u32 s[SW];                                   // unpacked where it is used
 #pragma unroll
-    for (int i = 0; i < D; ++i) s[i] = st_load(sp[i * D]);
+    for (int m = 0; m < SW; ++m) s[m] = sp[m * D];
     const float c = cs[idx * D + t];
     u16 k_raw, unused;
     const float q = conv_step<F>(row + col, cst, conv_w + col, &unused);
@@ -562,8 +571,9 @@ __global__ void gdn_layer_kernel(const u16* __restrict__ p, u64* __restrict__ co
     float ks = 0.f, qs = 0.f;
 #pragma unroll
     for (int i = 0; i < D; ++i) {
-        ks += s[i] * sk[i];
-        qs += s[i] * sq[i];
+        const float x = st_get(s[i / 3], i % 3);
+        ks += x * sk[i];
+        qs += x * sq[i];
     }
     ks *= c;
     qs *= c;
@@ -596,19 +606,28 @@ __global__ void gdn_layer_kernel(const u16* __restrict__ p, u64* __restrict__ co
         return;
     }
     const float cd = c * d;
-    float mx = 0.f;
+    float mx = 0.f, sc = 0.f;
+    for (int pass = 0; pass < 2; ++pass) {       // the largest entry, then the same sums again to store them
 #pragma unroll
-    for (int i = 0; i < D; ++i) {
-        float x = cd * s[i];
+        for (int m = 0; m < SW; ++m) {
+            u32 o = 0u;
 #pragma unroll
-        for (int j = 0; j < LAZY; ++j) x += km[j][i] * dj[j];
-        s[i] = x;
-        mx = fmaxf(mx, fabsf(x));
+            for (int f = 0; f < 3; ++f) {
+                const int i = 3 * m + f;
+                float x = 0.f;
+                if (i < D) {
+                    x = cd * st_get(s[m], f);
+#pragma unroll
+                    for (int j = 0; j < LAZY; ++j) x += km[j][i] * dj[j];
+                }
+                if (pass == 0) mx = fmaxf(mx, fabsf(x));
+                else o |= st_put(x * sc, f);
+            }
+            if (pass) sp[m * D] = o;
+        }
+        sc = mx > 1e-30f ? 511.f / mx : 0.f;
     }
-    const float sc = mx > 1e-30f ? 1.f / mx : 0.f;
-#pragma unroll
-    for (int i = 0; i < D; ++i) sp[i * D] = st_store(s[i] * sc);
-    cs[idx * D + t] = mx;
+    cs[idx * D + t] = mx * (1.f / 511.f);
     if (t < LAZY) om[idx * LAZY + t] = 0.f;
 }
 
@@ -1034,13 +1053,13 @@ extern "C" int gdn_layer_launch(const void* p, void* conv, const void* conv_w, c
                                 void* cs, void* pk, void* pd, void* om, const void* pos, const void* norm_w, void* y, int B,
                                 float eps, int phase, int fmt, void* stream) {
     LAUNCH(gdn_layer_kernel, B * H, D, (const u16*)p, (u64*)conv, (const u64*)conv_w, (const float*)A_log, (const float*)dt,
-           (state_t*)Sq, (float*)cs, (u16*)pk, (float*)pd, (float*)om, (const long long*)pos, (const float*)norm_w, (u16*)y, phase,
+           (u32*)Sq, (float*)cs, (u16*)pk, (float*)pd, (float*)om, (const long long*)pos, (const float*)norm_w, (u16*)y, phase,
            eps);
     return (int)cudaGetLastError();
 }
 
 extern "C" int gdn_pack_launch(const void* S, void* Sq, void* cs, void* om, int B, void* stream) {
-    gdn_pack_kernel<<<B * H, D, 0, (cudaStream_t)stream>>>((const float*)S, (state_t*)Sq, (float*)cs, (float*)om);
+    gdn_pack_kernel<<<B * H, D, 0, (cudaStream_t)stream>>>((const float*)S, (u32*)Sq, (float*)cs, (float*)om);
     return (int)cudaGetLastError();
 }
 
@@ -1757,9 +1776,10 @@ extern "C" int gdn_prefill_pipe_launch(const void* qkv, const void* a, const voi
     return (int)cudaGetLastError();
 }
 
-// ===== int8-weight GEMM on fp16 tensor cores for decode batches 5..32 (from experiments/gemm8tc.cu) =====
-// y = x W^T for a decode batch (5..64 rows), W in int8 with one bf16 scale per output and 64 inputs, on fp16 tensor cores
-// (mma m16n8k8, sm_75). Appended to gdn_kernels.cu. Reuses the gemv8 weight layout (no extra copy):
+// ===== int8-weight GEMM on fp16 tensor cores for decode batches 3..64 (first version: experiments/gemm8tc.cu) =====
+// The batch limits per GPU are Q8_MAX_B and the TC8_* constants in gdn_backbone.py.
+// y = x W^T for a decode batch, W in int8 with one bf16 scale per output and 64 inputs, on fp16 tensor cores
+// (mma m16n8k8, sm_75 and newer). Reuses the gemv8 weight layout (no extra copy):
 //   q: [O/32][I/16][32 rows][16 bytes], s: [O/32][I/64][32] bf16.
 // Within each 16-wide k chunk the k order is permuted (a sum does not care): lane (g, tid) takes bytes 4tid..4tid+3 of rows
 // g and g+8, which are its A fragments for both k8 halves, so a warp reads 8 rows x 16 bytes = one 128-byte line per load.

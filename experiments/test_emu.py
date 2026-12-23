@@ -85,7 +85,7 @@ if __name__ == "__main__":
         w, nw = (torch.randn(6144, 4) * .5).to(BF), torch.rand(D) + .5
         inp = prefill_inputs(B, T0)[:3] + (A, dt)
         _, S0 = R.gdn_prefill(*inp)
-        mk = lambda: (torch.empty(B, H, D, D, dtype=FP), torch.empty(B, H, D), torch.zeros(B, H, M, D, dtype=BF),
+        mk = lambda: (torch.empty(B, H, 43, D, dtype=torch.int32), torch.empty(B, H, D), torch.zeros(B, H, M, D, dtype=BF),
                       torch.zeros(B, H, M, D), torch.empty(B, H, M))
         sb = mk()
         for s in (sb,):

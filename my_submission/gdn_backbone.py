@@ -90,7 +90,7 @@ class _State:
         if cap:                                  # recurrent states, see gdn_layer in gdn_kernels.cu
             def z(*shape, dtype=torch.float32):
                 return {i: torch.zeros(B, 16, *shape, dtype=dtype, device=dev) for i in bb.gdn_layers}
-            self.sq, self.cs = z(128, 128, dtype=torch.float16), z(128)
+            self.sq, self.cs = z(43, 128, dtype=torch.int32), z(128)     # 10-bit entries, three per word
             self.pk, self.pd, self.om = z(LAZY, 128, dtype=BF16), z(LAZY, 128), z(LAZY)
         if cap:                                  # keys and values: int8, one fp32 scale per vector
             def c(*shape, dtype):
