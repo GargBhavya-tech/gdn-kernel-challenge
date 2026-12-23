@@ -60,6 +60,13 @@ STEPS = {
     "slices": ("python tools/time_steps.py slices", 900),                            # finer search of the prefill slice sizes
     "next": ("python tools/probe_next.py power strassen", 900),                       # speed probes: power cap, Strassen
     "next_fp8": ("python tools/probe_next.py fp8", 1200),                             # FP8 prefill, layer by layer (simulated)
+    "power": ("python tools/probe_power.py", 900),                                   # weights that switch fewer bits, under the power cap
+    "state": ("python tools/tune_state.py ab_old", 900),                             # decode layer: fp16 against 10-bit state
+    "long": ("python tools/gpu_audit.py --hard --base-rows 8", 1500),                 # 64 x 4096 + 256 decode steps against the base model
+    "long_old": ("SUBMISSION=ab_old python tools/gpu_audit.py --hard --base-rows 8", 1500),
+    "hard_old": ("SUBMISSION=ab_old python tools/hard_acc.py --own", 1500),          # hard_own for the folder ab_old
+    "head": ("python tools/probe_head.py", 900),                                     # two-step LM head at batch 64: speed, candidates, KL
+    "tune_head": ("python tools/tune_head.py", 900),                                 # variants of the int4 scan at batch 64
     "tune": ("python tools/tune_pipe.py", 1200),                                     # what each part of the prefill kernel costs
     "tune_new": ("python tools/tune_pipe.py new", 1200),                             # block inverse and wide loads in that kernel
     "tune_more": ("python tools/tune_pipe.py more", 1200),                           # second round of candidates

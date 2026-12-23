@@ -223,6 +223,10 @@ def check_hard(sub, base, weights, dims, path, B, base_rows, kl_every=16, T=4096
         print(f"  base rows {s.stop}/{B}: top-1 {torch.cat(match).float().mean().item():.4f}, "
               f"KL {torch.cat(kls).mean().item():.2e}, {time.time() - t0:.0f} s", flush=True)
     m, k = torch.cat(match).float(), torch.cat(kls)
+    ms = torch.cat([torch.stack(match[i:i + D]) for i in range(0, len(match), D)], 1).float()          # [step, row]
+    ks = torch.cat([torch.stack([x.flatten() for x in kls[i:i + len(kept)]]) for i in range(0, len(kls), len(kept))], 1)
+    for a in range(0, D, 64):
+        print(f"  steps {a}-{a + 63}: top-1 {ms[a:a + 64].mean().item():.4f}, KL {ks[a // kl_every:(a + 64) // kl_every].mean().item():.2e}")
     report(f"hard case {B}x{T}+{D}", finite and m.mean().item() >= E2E_TOP1_MIN and k.mean().item() <= E2E_KL_MAX,
            f"top-1 {m.mean().item():.4f} of {m.numel()} positions; KL mean {k.mean().item():.2e} max {k.max().item():.2e} "
            f"over {k.numel()} (every {kl_every}th step)")
@@ -242,7 +246,7 @@ def main():
           f"{'forced' if a.force_bf16 else torch.cuda.is_bf16_supported(including_emulation=False)}")
     if not a.hard:
         guarded("clean build", check_build)      # its own build folder, so always a real compile
-    sub = load_submission(os.path.join(ROOT, "my_submission"))
+    sub = load_submission(os.path.join(ROOT, os.environ.get("SUBMISSION", "my_submission")))
     path = model_path()
     dims, weights = load_dims(path), load_weights(path)
     base = SlotBackbone(weights, dims, baseline_slots())

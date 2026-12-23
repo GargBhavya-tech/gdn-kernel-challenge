@@ -13,7 +13,8 @@ import os
 import random
 import sys
 
-sys.path[:0] = [".", "tools", "my_submission"]
+SUB = os.environ.get("SUBMISSION", "my_submission")          # another folder: SUBMISSION=ab_old
+sys.path[:0] = [".", "tools", SUB]
 import torch
 
 import gpu_audit as A
@@ -24,7 +25,7 @@ from gdnbench.weights import load_weights
 
 torch.set_grad_enabled(False)
 QUICK = "--quick" in sys.argv
-sub = load_submission("my_submission")
+sub = load_submission(SUB)
 import gdn_backbone as BB
 from huggingface_hub import hf_hub_download
 from tokenizers import Tokenizer
