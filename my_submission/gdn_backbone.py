@@ -195,7 +195,7 @@ class Backbone:
         return n
 
     def _head(self, x):
-        """Logits [B, vocab] of one token per sequence, x [B, 1024] in fp16."""
+        """Logits [B, vocab] of one token per sequence, x [B, 1024] in fp16: a decode step, or the last token of a prefill."""
         if x.shape[0] > 1:
             return self._linear(x, self.embed)
         y = torch.empty(1, self.embed.shape[1], dtype=torch.float16, device=x.device)
@@ -354,12 +354,12 @@ class Backbone:
         n = self._add_norm(h, None, self.layers[0]["in_norm"])
         for i, L in enumerate(self.layers):
             if "proj_kv" in L:
-                return self._last_rows(i, L, h, n, st, T, b0).to(torch.float16) @ self.embed
+                return self._head(self._last_rows(i, L, h, n, st, T, b0).to(torch.float16))
             x = self._gdn(i, L, n, st, T, b0) if L["gdn"] else self._attn_prefill(i, L, n, st, T, b0)
             n = self._add_norm(h, x, L["post_norm"])
             del x
             n = self._add_norm(h, self._mlp(L, n), self.next_norm[i])
-        return n[:, -1].to(torch.float16) @ self.embed
+        return self._head(n[:, -1].to(torch.float16))
 
     # ------------------------------------------------------------------ decode
     def _decode_step(self, st):
