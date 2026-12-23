@@ -7,6 +7,9 @@ The base model (bf16, reference kernels) and every variant run the same text sid
 are read from disk per layer, so memory stays small). Matmuls are computed in fp32 and rounded to the variant's format.
 All positions of a prompt are compared: tie-aware top-1 and KL, as in evaluate.py. `noise` models another correct
 implementation: a relative error before rounding, which flips some bf16 roundings as different kernels do.
+
+The recorded results used two papers (PDFs) saved on the author's PC. They are not in the repository: elsewhere only
+data/eval_text.txt is read, and a run that needs more tokens than it has stops at the assertion in text_tokens.
 """
 import glob
 import os
@@ -212,7 +215,7 @@ def lazy(M, fmt, rank_q=0, rank_k=0, keep=0.0):
 
 
 def text_tokens(n):
-    """English text already on this machine: two papers saved by an earlier step, and the handout's evaluation text."""
+    """Two papers saved on the author's PC (skipped where missing), then the handout's evaluation text."""
     from pypdf import PdfReader
     from tokenizers import Tokenizer
     base = os.path.expanduser("~/.claude/projects/C--Master-Brain-Projects-gdn-kernel-challenge")

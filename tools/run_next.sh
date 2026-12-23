@@ -1,5 +1,6 @@
 #!/bin/bash
-# Everything that waits for a GPU. Two copies of the project: $1 = main branch, $2 = gpu-pending branch.
+# Historical (written 1 December, for a T4): compares main with the gpu-pending branch. For the current code use modal_l4.py.
+# Two copies of the project: $1 = main branch, $2 = gpu-pending branch.
 A=$(realpath "$1"); B=$(realpath "$2")
 nvidia-smi --query-gpu=name,memory.total --format=csv,noheader
 python -c "import torch; print('torch', torch.__version__, 'native bf16', torch.cuda.is_bf16_supported(including_emulation=False))"

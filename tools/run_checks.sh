@@ -1,5 +1,7 @@
 #!/bin/bash
-# Full check of my_submission on a GPU machine: bash tools/run_checks.sh
+# Basic check of my_submission on a GPU machine: bash tools/run_checks.sh
+# Uses the handout's shapes; tools/l4_eval.py has the scored ones, and modal_l4.py runs the full set of tests on an L4.
+# The --force-bf16 runs matter on a T4 only: a GPU with native bf16, such as the L4, uses bf16 by default.
 cd "$(dirname "$0")/.."
 nvidia-smi --query-gpu=name,memory.total --format=csv,noheader
 python -c "import torch; print('torch', torch.__version__, 'native bf16', torch.cuda.is_bf16_supported(including_emulation=False))"

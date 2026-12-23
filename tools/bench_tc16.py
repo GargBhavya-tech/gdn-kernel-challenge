@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
-"""Tensor-core gdn_prefill (experiments/gdn_prefill_tc16.cu, needs sm_80+) on a GPU: correctness, and time against the baseline
-and the submitted kernel.    python tools/bench_tc.py"""
+"""Tensor-core gdn_prefill (experiments/gdn_prefill_tc16.cu, needs sm_75+) on a GPU: correctness, and time against the baseline
+and the submitted kernel.    python tools/bench_tc16.py"""
 import os
 import sys
 import tempfile
