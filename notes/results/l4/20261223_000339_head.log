@@ -1,0 +1,49 @@
+Using the latest cached version of the dataset since Salesforce/wikitext couldn't be found on the Hugging Face Hub (offline mode is enabled).
+Found the latest cached dataset configuration 'wikitext-2-raw-v1' at /models/hf/datasets/Salesforce___wikitext/wikitext-2-raw-v1/0.0.0/b08601e04326c79dfdd32d625aee71d232d685c3 (last modified on Fri Dec 18 17:55:31 2026).
+== time under constant load, ms
+   B=64: int8 head 1.373 | int4 scan 1.238 | reading the 32 MB of logits (amax) 0.040
+   B=32: int8 head 1.138 | int4 scan 0.678 | reading the 32 MB of logits (amax) 0.044
+   B=16: int8 head 1.072 | int4 scan 0.595 | reading the 32 MB of logits (amax) 0.037
+== WikiText: 16 steps of 64
+   within  4: per sequence median 11, mean 21, max 560 | per step 1317 logits, 899 different tokens | row copy 2 MB
+   within  6: per sequence median 34, mean 90, max 2463 | per step 5757 logits, 3638 different tokens | row copy 7 MB
+   within  8: per sequence median 121, mean 352, max 5517 | per step 22530 logits, 11431 different tokens | row copy 26 MB
+   within 10: per sequence median 480, mean 1208, max 12826 | per step 77304 logits, 27613 different tokens | row copy 89 MB
+   int8 (now)               KL 5.95e-05  top-1 0.9941
+   int4 alone               KL 1.32e-02  top-1 0.9141
+   margin 4                 KL 3.00e-03  top-1 0.9941
+   margin 6                 KL 1.50e-03  top-1 0.9941
+   margin 8                 KL 6.86e-04  top-1 0.9941
+   margin 10                KL 3.06e-04  top-1 0.9941
+   margin 8, at most 64     KL 1.95e-03  top-1 0.9941
+   margin 8, at most 256    KL 1.09e-03  top-1 0.9941
+   margin 8, at most 1024   KL 7.41e-04  top-1 0.9941
+== evaluation text: 16 steps of 64
+   within  4: per sequence median 11, mean 18, max 231 | per step 1169 logits, 737 different tokens | row copy 1 MB
+   within  6: per sequence median 37, mean 70, max 1066 | per step 4468 logits, 2402 different tokens | row copy 5 MB
+   within  8: per sequence median 121, mean 246, max 3134 | per step 15720 logits, 6588 different tokens | row copy 18 MB
+   within 10: per sequence median 400, mean 755, max 8232 | per step 48333 logits, 14878 different tokens | row copy 56 MB
+   int8 (now)               KL 6.35e-05  top-1 0.9980
+   int4 alone               KL 1.59e-02  top-1 0.9072
+   margin 4                 KL 2.91e-03  top-1 0.9980
+   margin 6                 KL 1.30e-03  top-1 0.9980
+   margin 8                 KL 5.46e-04  top-1 0.9980
+   margin 10                KL 2.34e-04  top-1 0.9980
+   margin 8, at most 64     KL 1.54e-03  top-1 0.9980
+   margin 8, at most 256    KL 7.71e-04  top-1 0.9980
+   margin 8, at most 1024   KL 5.63e-04  top-1 0.9980
+== random tokens: 16 steps of 64
+   within  4: per sequence median 196, mean 282, max 2652 | per step 18024 logits, 7064 different tokens | row copy 21 MB
+   within  6: per sequence median 2165, mean 3071, max 29407 | per step 196573 logits, 48030 different tokens | row copy 226 MB
+   within  8: per sequence median 17029, mean 21247, max 122172 | per step 1359834 logits, 158650 different tokens | row copy 1567 MB
+   within 10: per sequence median 81219, mean 80763, max 218411 | per step 5168853 logits, 236735 different tokens | row copy 5955 MB
+   int8 (now)               KL 3.64e-05  top-1 0.9951
+   int4 alone               KL 9.52e-03  top-1 0.8691
+   margin 4                 KL 5.80e-03  top-1 0.9951
+   margin 6                 KL 3.84e-03  top-1 0.9951
+   margin 8                 KL 1.91e-03  top-1 0.9951
+   margin 10                KL 6.32e-04  top-1 0.9951
+   margin 8, at most 64     KL 6.37e-03  top-1 0.9951
+   margin 8, at most 256    KL 5.40e-03  top-1 0.9951
+   margin 8, at most 1024   KL 4.32e-03  top-1 0.9951
+== batch 1, last token of a prefill: cuBLAS fp16 2.131 ms, head4 0.558 ms

@@ -1,0 +1,6 @@
+   int8 head                          1.384 ms   1 registers, stack 0
+   2 tiles per warp                   1.156 ms   1 registers, stack 0
+   1 tile per warp                    1.172 ms   1 registers, stack 0
+   2 tiles, loads one group ahead     1.165 ms   1 registers, stack 0
+   1 tile, loads one group ahead      1.173 ms   1 registers, stack 0
+   3 tiles, loads one group ahead     1.133 ms   1 registers, stack 24

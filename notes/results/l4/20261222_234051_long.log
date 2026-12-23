@@ -1,0 +1,19 @@
+NVIDIA L4, torch 2.14.0+cu130, native bf16: True
+Using the latest cached version of the dataset since Salesforce/wikitext couldn't be found on the Hugging Face Hub (offline mode is enabled).
+Found the latest cached dataset configuration 'wikitext-2-raw-v1' at /models/hf/datasets/Salesforce___wikitext/wikitext-2-raw-v1/0.0.0/b08601e04326c79dfdd32d625aee71d232d685c3 (last modified on Fri Dec 18 17:55:31 2026).
+ours done: peak 9.84 GB, 1.50 GB of it the base model
+  base rows 8/64: top-1 0.9966, KL 1.19e-03, 16 s
+  base rows 16/64: top-1 0.9954, KL 1.24e-03, 33 s
+  base rows 24/64: top-1 0.9946, KL 1.18e-03, 49 s
+  base rows 32/64: top-1 0.9946, KL 1.15e-03, 65 s
+  base rows 40/64: top-1 0.9943, KL 1.13e-03, 81 s
+  base rows 48/64: top-1 0.9937, KL 1.15e-03, 98 s
+  base rows 56/64: top-1 0.9930, KL 1.13e-03, 114 s
+  base rows 64/64: top-1 0.9930, KL 1.13e-03, 130 s
+  steps 0-63: top-1 0.9919, KL 9.10e-04
+  steps 64-127: top-1 0.9951, KL 1.12e-03
+  steps 128-191: top-1 0.9912, KL 1.25e-03
+  steps 192-255: top-1 0.9939, KL 1.24e-03
+[ok] hard case 64x4096+256  top-1 0.9930 of 16384 positions; KL mean 1.13e-03 max 1.35e-02 over 1024 (every 16th step)
+
+all checks passed

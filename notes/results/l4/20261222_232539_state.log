@@ -1,0 +1,20 @@
+== B=64, ms per step of 18 layers
+   old: fp16                                3.812 ms  1.000x   state 604 MB
+   10 bits, packed in registers             2.911 ms  1.309x   state 406 MB
+   10 bits, floats in registers             2.912 ms  1.309x   state 406 MB
+   10 bits, int-to-float conversions        2.920 ms  1.305x   state 406 MB
+== B=32, ms per step of 18 layers
+   old: fp16                                1.939 ms  1.000x   state 302 MB
+   10 bits, packed in registers             1.518 ms  1.279x   state 203 MB
+   10 bits, floats in registers             1.515 ms  1.280x   state 203 MB
+   10 bits, int-to-float conversions        1.524 ms  1.272x   state 203 MB
+== B=8, ms per step of 18 layers
+   old: fp16                                0.561 ms  1.000x   state 75 MB
+   10 bits, packed in registers             0.439 ms  1.277x   state 51 MB
+   10 bits, floats in registers             0.442 ms  1.269x   state 51 MB
+   10 bits, int-to-float conversions        0.443 ms  1.265x   state 51 MB
+== B=1, ms per step of 18 layers
+   old: fp16                                0.449 ms  1.000x   state 9 MB
+   10 bits, packed in registers             0.445 ms  1.007x   state 6 MB
+   10 bits, floats in registers             0.447 ms  1.003x   state 6 MB
+   10 bits, int-to-float conversions        0.444 ms  1.008x   state 6 MB
