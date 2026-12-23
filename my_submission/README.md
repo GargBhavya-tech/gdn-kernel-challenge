@@ -1,7 +1,7 @@
 # Gated DeltaNet Kernel Challenge: submission
 
 Five CUDA C++ kernels and a complete backbone for Qwen3.5-0.8B. On an NVIDIA L4 with the scored shapes, the whole model runs
-**7.35x** faster than the baseline (geometric mean of the five scenarios) and passes every check in `evaluate.py`.
+**7.39x** faster than the baseline (geometric mean of the five scenarios) and passes every check in `evaluate.py`.
 
 - [Run it](#run-it)
 - [Results](#results)
@@ -82,23 +82,24 @@ for _ in range(32):
 ## Results
 
 NVIDIA L4, CUDA 13.0, PyTorch 2.14.0. These are the shapes and scenarios of the scoring document, timed with the handout's code. The
-times come from one full run of this version.
+end-to-end times come from one full run of this version. The five kernels have not changed since 19 December, and their times are from
+the full run of that day.
 
 ### End to end
 
 | Scenario | Points | Baseline, ms | Ours, ms | Speedup |
 |---|---|---|---|---|
-| `prefill_b1_t4096` | 5 | 640.47 | 96.14 | 6.76x |
-| `prefill_b8_t512` | 5 | 577.44 | 95.94 | 6.20x |
-| `prefill_b8_t4096` | 10 | 5086.39 | 779.49 | 6.54x |
-| `decode_b1_ctx4096` | 10 | 44.71 | 3.45 | 13.12x |
-| `decode_b64_ctx1024` | 10 | 68.15 | 11.42 | 5.97x |
-| **Geometric mean** | | | | **7.35x** |
+| `prefill_b1_t4096` | 5 | 630.96 | 94.93 | 6.64x |
+| `prefill_b8_t512` | 5 | 578.93 | 92.89 | 6.20x |
+| `prefill_b8_t4096` | 10 | 5118.67 | 797.64 | 6.41x |
+| `decode_b1_ctx4096` | 10 | 44.19 | 3.42 | 12.92x |
+| `decode_b64_ctx1024` | 10 | 68.23 | 10.57 | 6.45x |
+| **Geometric mean** | | | | **7.39x** |
 
 Decode times are per step. The handout's code times single steps, while the final scoring times 32 steps together; timed that way, a step
-takes 3.53 ms at batch 1 and 11.88 ms at batch 64. A speedup here is the
+takes 3.61 ms at batch 1 and 11.23 ms at batch 64. A speedup here is the
 median of the ratios of each round, as `evaluate.py` computes it, so it can differ a little from the ratio of the two times. Over our last
-four full runs the end-to-end number was between 7.15x and 7.35x.
+six full runs the end-to-end number was between 7.15x and 7.39x.
 
 ### Kernels
 
@@ -120,9 +121,9 @@ four full runs the end-to-end number was between 7.15x and 7.35x.
 | Check | Result | Limit |
 |---|---|---|
 | Five kernels, all cases of `evaluate.py` | 58 of 58 pass | all |
-| Backbone, top-1 agreement on the development set | 99.42% of 1,712 positions | at least 98% |
-| Backbone, mean KL divergence on the development set | 1.0e-3 | below 1e-2 |
-| GPU memory, batch 64 with 4,096 tokens and 256 steps | 8.5 GiB peak, with the base model loaded | 24 GB |
+| Backbone, top-1 agreement on the development set | 99.82% of 1,712 positions (99.36% to 99.82% over our versions) | at least 98% |
+| Backbone, mean KL divergence on the development set | 1.1e-3 | below 1e-2 |
+| GPU memory, batch 64 with 4,096 tokens and 256 steps | 8.3 GiB peak, with the base model loaded | 24 GB |
 
 ## What is in this directory
 
@@ -196,7 +197,7 @@ The backbone computes all 24 layers for every token and returns real logits for 
 - **Slices.** The MLP and the GDN projections run a few hundred rows at a time through small buffers. The wide intermediate results then
   stay in the L2 cache. The slice sizes were timed on an L4.
 - **Last layer.** Only the last token's logits are returned. In the last layer, the other tokens therefore compute the keys and values
-  that this token reads, and nothing else.
+  that this token reads, and nothing else. Its logits come from the LM head of a decode step (below), which reads fewer bytes than fp16.
 - **Large prompts.** Prefills above 65,536 tokens run a few sequences at a time, which bounds the memory.
 
 ### Decode
@@ -209,7 +210,7 @@ The backbone computes all 24 layers for every token and returns real logits for 
 - **Two-stage LM head at batch 1.** An int4 copy of the weights gives all logits. Every token within 8 logits of the best one is then
   computed again in int8.
 - **Deferred state updates.** A layer keeps its last updates in a short list and folds them into the state every 9th step, so it seldom
-  writes the whole state. The layers take turns: every step folds exactly 2 of the 18.
+  writes the whole state. The state is stored in 10 bits per value, a third less to read than fp16: a step at batch 64 takes 1.08x less time. The layers take turns: every step folds exactly 2 of the 18.
 - **int8 key/value cache,** with one scale per vector.
 
 ## Approximations and accuracy
@@ -220,17 +221,17 @@ The rules allow approximations that pass the correctness check. These are all of
 |---|---|
 | Decode matmuls | weights in int8, with one scale per 64 weights |
 | LM head at batch 1 | logits more than 8 below the best come from int4 weights |
-| Decode state | fp16, with one fp32 scale per column |
+| Decode state | 10-bit integers, three in a 32-bit word, with one fp32 scale per column |
 | Keys and values in decode | int8, with one fp32 scale per vector |
 | `gdn_prefill` | tensor-core operands in bf16, sums and state in fp32 |
 
-Prefill matmuls use the original bf16 weights. The five scored kernels use no quantized weights.
+Prefill matmuls use the original bf16 weights, except the LM head of the last token, which is the one of a decode step. The five scored kernels use no quantized weights.
 
 We also wrote a harder test than the development set: 34,752 positions over 11 kinds of input, at batch 1 to 64. The backbone agrees with
-the base model on 99.23% of them, with a mean KL of 7.5e-4. Two artificial inputs stay just below 98%: text sampled at temperature 1.6
-(97.91%) and random tokens (97.64%). With only our five
-kernels in the organizers' pipeline, which has no quantized weights, an earlier run of this test gave 98.61% and 98.29% on those two. In that
-run every mismatch of the full backbone was at a position where the base model's two best logits were at most 0.5 apart.
+the base model on 99.30% of them, with a mean KL of 8.1e-4. Two artificial inputs are at the limit of 98%: text sampled at temperature 1.6
+(98.23%) and random tokens (98.05%). Earlier versions got 97.5% to 98.3% there, and single batch sizes can be lower. With only our five
+kernels in the organizers' pipeline, which has no quantized weights, the same run gave 98.73% and 98.44% on those two. Every mismatch of the
+full backbone was at a position where the base model's two best logits were less than 0.3 apart.
 
 ## Limits
 
@@ -273,6 +274,7 @@ rotary-embedding formulas follow `gdnbench/model.py`.
 |---|---|---|
 | Delta rule in chunks | Yang et al., arXiv:2412.06464 | `gdn_prefill` |
 | State as a base plus pending updates | DeltaLog, arXiv:2608.15533; ReplaySSM, arXiv:2610.13778 | decode |
+| Recurrent state in few bits | studied in arXiv:2611.38968 and arXiv:2610.39931; the 10-bit format is ours | decode |
 | Weight rounding | GPTQ, arXiv:2210.17323 | `gdn_quant.py` |
 | Quantized weights on tensor cores, int8 conversion by byte permutes | Marlin (IST-DASLab) | `gemm8tc` |
 | Attention without storing the scores | FlashAttention, arXiv:2205.14135 | `attn_fa`, only on GPUs without bf16 |

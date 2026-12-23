@@ -1,7 +1,67 @@
 # What was done, what came out, and what is left
 
-Written 1 December 2026, after the Colab GPU limit was reached. Two kinds of evidence appear below and are kept apart:
+Development log, 1 to 23 December 2026. **The current results are in section 0t**, on an L4, the scoring GPU. Sections 0a and 0 to 8
+date from the first days on a T4 and are kept as history: their numbers, verdicts, branches and to-do lists are superseded by
+sections 0b to 0t wherever they differ.
+
+In sections 0 to 8, written on 1 December after the Colab GPU limit was reached, two kinds of evidence appear and are kept apart:
 **measured on a GPU** (Colab T4) and **checked on this PC's CPU only** (accuracy or correctness, never speed).
+
+## 0t. LM head: two steps at batch 64 rejected, the decode head in prefill adopted (Modal L4, 23 December)
+
+**Full evaluation 7.39x**: prefill 6.64x, 6.20x, 6.41x, decode 12.92x and 6.45x; development set 99.82%, KL 1.07e-3. The audit passes. The hard
+test gives 99.30%, KL 8.1e-4, as in 0s. The stress test and the 64 x 4096 + 256 run were not repeated: decode did not change.
+
+**Adopted: the last token of a prefill uses the LM head of a decode step** instead of cuBLAS on fp16 weights. At batch 1 that is `head4`,
+0.558 against 2.131 ms; at batch 3 to 64 the int8 head. Against the version of 19 December, 3 alternating rounds (`tools/ab_l4.py`):
+
+| ms | 19 December | now | |
+|---|---|---|---|
+| prefill 1 x 4096 | 104.821 | 103.290 | **1.015x** |
+| prefill 8 x 512 | 101.344 | 101.057 | 1.003x, within the noise |
+| prefill 8 x 4096 | 818.129 | 816.425 | 1.002x, within the noise |
+| decode, batch 1 | 3.615 | 3.612 | 1.001x |
+| decode, batch 64 (10-bit state, 0s) | 12.101 | 11.233 | **1.077x** |
+
+Together 1.02x in the score.
+
+**Rejected: int4 scan and int8 rescoring at batch 64** (`experiments/head4b.cu`, `tools/probe_head.py`, `tools/tune_head.py`). The kill rule was a gain
+of 0.33 ms, 3% of a step, with rescoring.
+
+- The scan alone takes 1.13 to 1.24 ms, the whole int8 head 1.37 to 1.38 ms. One to three tiles per warp and loading ahead change 3%. At this batch
+  the multiplications are the limit, not the bytes.
+- It would help at batch 32 (0.68 against 1.14 ms) and 16 (0.60 against 1.07 ms), before rescoring. Those batches are not scored.
+- Logits within 8 of the best, per step of 64 sequences: 22,530 on WikiText, but 1,359,834 on random tokens (1.6 GB to read). KL against the fp16
+  head 6.9e-4 on WikiText, int8 head 6.0e-5.
+
+## 0s. Decode state in 10 bits: adopted (Modal L4, 22-23 December)
+
+The base state of `gdn_layer` is stored as 10-bit integers, three rows of a column per 32-bit word, instead of fp16: 406 instead of 604 MB to
+read per step at batch 64. Only `gdn_pack`, `gdn_layer` and the buffer in `gdn_backbone.py` changed.
+
+| ms | fp16 | 10 bits | |
+|---|---|---|---|
+| `gdn_layer`, 18 layers, batch 64 / 32 / 8 (`tools/tune_state.py`) | 3.812 / 1.939 / 0.561 | 2.911 / 1.518 / 0.439 | 1.31x / 1.28x / 1.28x |
+| the same, batch 1 | 0.449 | 0.445 | 1.01x |
+| decode step, batch 64 (`tools/ab_l4.py`, 3 alternating rounds) | 11.889 | 11.021 | **1.079x** |
+| decode step, batch 1, and the three prefills | | | 0.995 to 1.003x |
+
+1.079x in one of five scenarios is 1.5% in the score. Full evaluation: **7.35x, the same number as in 0r**, because the baseline ran 1 to 2%
+faster in this session (prefill 6.55x, 6.07x, 6.45x; decode 12.92x and 6.49x at 10.50 ms). Compare versions by the A/B run only.
+
+| accuracy, top-1 / KL | fp16 | 10 bits | |
+|---|---|---|---|
+| 64 x 4096 + 256 steps, 16,384 positions | 99.28% / 9.0e-4 | 99.30% / 1.13e-3 | same text |
+| the same, KL in steps 0-63, 64-127, 128-191, 192-255 | 8.2, 9.8, 8.8, 9.0e-4 | 9.1, 11.2, 12.5, 12.4e-4 | same text |
+| hard test, 34,752 positions | 99.26% / 7.6e-4 | 99.30% / 8.1e-4 | texts partly differ |
+| its two weakest inputs, temperature 1.6 and random tokens | 98.26%, 97.55% | 98.23%, 98.05% | |
+| development set | 99.42% / 1.03e-3 (0r) | 99.82% / 1.07e-3 | same text |
+
+So the cost is a slightly larger KL, far below 1e-2, and no visible change in top-1. The audit and the stress test pass on the final code.
+Made no difference: words kept packed in registers, and unpacking without int-to-float conversions (both within 0.5%). The timings of `tune_state.py`, `ab_l4.py` and
+the hard test used that second form of unpacking; the values are the same. The full evaluation, audit, stress test and long decode ran the final code.
+
+The idea before this one, weights that switch fewer bits, was rejected: 1.025x on a matmul at 5 bits, see `research_notes/`.
 
 ## 0r. Final check of the submission (Modal L4, 19 December)
 
@@ -548,7 +608,7 @@ delivers in practice, so occupancy and load width were not the limit. Batch 1 is
 - **Rules scan:** no global settings, caching of results, patching, file access or evaluation data in `my_submission/`; the
   handout files are unchanged since the first commit.
 
-## 0a. Newest result: `main` after the second idea list (Kaggle T4)
+## 0a. `main` after the second idea list (Kaggle T4, superseded by 0t)
 
 **End to end 8.21x and 8.18x** (two runs; was 7.70x / 7.65x): prefill 7.61x and 7.75x, decode batch 1 **9.43x (4.21 ms, was 5.55)**,
 batch 32 8.04x (12.35 ms). Kernels 25.10x, 6.31x, 7.19x, 5.28x, 7.94x, all correct. Accuracy: development set 99.71%; batch 1
@@ -567,7 +627,7 @@ batch 32 8.04x (12.35 ms). Kernels 25.10x, 6.31x, 7.19x, 5.28x, 7.94x, all corre
 | Compile for sm_75, 80, 86, 89, 90 | submission, int8 GEMM and restarts compile for all; tensor-core prefill for sm_80 and newer after a fix | Compiles; not run on newer GPUs |
 | Neumann inverse | not tried | The 16x16 solve runs in parallel beforehand |
 
-## 0. Kaggle run (later on 1 December, Tesla T4, torch 2.11) - the newest GPU results
+## 0. Kaggle run (later on 1 December, Tesla T4, torch 2.11; superseded by 0t)
 
 | End to end | `main`, run 1 / 2 | fused decode layer (`gpu-pending`), run 1 / 2 |
 |---|---|---|
@@ -590,7 +650,7 @@ fp16-logits fix); worst case 98.70% (one-token prompts, forced bf16). Developmen
 - **Tensor-core prefill skipped itself:** a T4 has no bf16 tensor cores.
 - Overall is 7.7x here against 8.00x on Colab: another machine, and a different PyTorch. Quote the GPU with any number.
 
-## 1. Summary
+## 1. Summary (1 December, superseded by 0t)
 
 - **Submission-ready version: branch `main`**, folder `my_submission/`. **8.00x end to end on a T4** (two runs), all five kernels
   correct, all six PDFs match the code. It is checked out now.
@@ -700,7 +760,7 @@ memory than it should and has no prefetching yet. It is wired into nothing until
 - **Ours, as far as I found:** per-column state scaling, layers folding in different phases, one CUDA graph for it all, and the
   XOR-slot shuffle. This was a search, not a full survey: say "our design", not "first".
 
-## 8. Not done
+## 8. Not done (1 December, superseded: the L4 runs are in 0m to 0t)
 
 - The tensor-core prefill has not run on any GPU (it needs sm_80 or newer); Kaggle offers only T4s.
 - Kernel timings inside the five kernel PDFs are from the earlier T4 runs.

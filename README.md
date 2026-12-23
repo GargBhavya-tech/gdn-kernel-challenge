@@ -1,6 +1,6 @@
 # Gated DeltaNet Kernel Challenge
 
-Our entry for the Gated DeltaNet Kernel Challenge: five CUDA C++ kernels and a backbone that run Qwen3.5-0.8B 7.35x faster than the
+Our entry for the Gated DeltaNet Kernel Challenge: five CUDA C++ kernels and a backbone that run Qwen3.5-0.8B 7.39x faster than the
 baseline on an NVIDIA L4 (geometric mean of the five scored scenarios), with every correctness check passing.
 
 **The submission is [`my_submission/`](my_submission/). Start with its [README](my_submission/README.md):** how to run it, all results, and
