@@ -1,6 +1,6 @@
 # New ideas for the L4 (22 December 2026)
 
-Idea 1 was measured and rejected, ideas 2 and 4 were adopted, idea 3 rejected; the others are not built or measured. "Estimate" means arithmetic from the logs in `notes/results/l4/`.
+Idea 1 was measured and rejected, ideas 2 and 4 were adopted, ideas 3 and 5 rejected; idea 6 is not built or measured. "Estimate" means arithmetic from the logs in `notes/results/l4/`.
 Papers are preprints, read through their HTML versions, some of them partly through summaries. Start point: 7.35x end to end.
 
 ## Where time is left
@@ -68,7 +68,9 @@ Result: 1.015x on prefill 1 x 4096 (REPORT.md 0t).
 - The profile shows an fp16 cuBLAS gemv of 2.17 ms for the last token; `head4` needs about 0.57 ms.
 - Estimate: 1.6% of prefill 1 x 4096, score 1.003x. Small, but the kernel exists.
 
-### 5. Mixed 6- and 8-bit weights (decode, batch 1)
+### 5. Mixed 6- and 8-bit weights (decode, batch 1): REJECTED
+
+Result: the best mix tested loses 0.7 points of top-1 (REPORT.md 0u). The estimate before the test:
 - 6 bits in the layers that tolerate it, 8 in the others. Estimate for half the bytes: 0.28 ms, 1.09x, score 1.017x.
 - Highest accuracy risk: int8 weights already cost most of our margin.
 

@@ -7,6 +7,38 @@ sections 0b to 0t wherever they differ.
 In sections 0 to 8, written on 1 December after the Colab GPU limit was reached, two kinds of evidence appear and are kept apart:
 **measured on a GPU** (Colab T4) and **checked on this PC's CPU only** (accuracy or correctness, never speed).
 
+## 0v. Convolution state as a ring: adopted (Modal L4, 28 December)
+
+The decode layer kept the last 4 convolution inputs as [B, 6144, 4] and shifted all of them by one at every step (read 8 bytes, write 8 bytes
+per channel). Now they are [B, 4, 6144] with token n in row n % 4: a step reads 3 rows and overwrites the oldest (6 + 2 bytes), 57 MB less per
+step at batch 64. The channels have to be contiguous within a row, or the small write would still touch every cache line. A prefill that is
+followed by decode steps converts the state once; a prefill alone is unchanged. The scored kernel `conv1d_decode` keeps the official layout.
+
+- **Bit-identical**: 615 logit tensors over 15 batch and prompt sizes (`tools/same_output.py`), so all accuracy results still hold.
+- **Batch 64: 1.6% faster**, mean of 6 old/new pairs on two cards (0.8% to 2.2%, faster in each). The medians in the logs say 2.1%, but the cards
+  slow down while they warm up, and the order of the runs favoured the new version. The other scenarios show no change beyond that drift.
+- The audit passes. A quick end-to-end run gave 7.63x (6.87x, 6.43x, 6.61x, 13.35x, 6.65x) at top-1 99.82%, KL 1.07e-3. That is a faster card, not the
+  ring: prefill did not change either. **7.39x, from the last full run, stays the quoted figure.** Rule set before: bit-identical, at least 1% at batch 64.
+
+## 0u. Fewer bits in the key/value cache or the weights: both rejected (Modal L4, 28 December)
+
+Simulated in the real model: the coarser values are stored in the int8 formats, so the accuracy is that of a real kernel but no speed was measured.
+Hard test, 34,752 positions (`tools/hard_acc.py --kv` and `--w6`). Rule set before the run: top-1 at most 0.1 points lower.
+
+| variant | top-1 | KL |
+|---|---|---|
+| the submission (int8 cache, int8 weights) | 99.30% | 8.1e-4 |
+| cache 4 bits, one scale per 32 / 64 channels | 93.15% / 92.38% | 1.7e-2 / 2.0e-2 |
+| only keys / only values in 4 bits, scale per 32 | 97.61% / 94.06% | 3.9e-3 / 1.3e-2 |
+| cache 5 bits, scale per 64 | 96.64% | 5.3e-3 |
+| cache 6 bits, scale per 256 | 97.97% | 2.7e-3 |
+| weights 6 bits with GPTQ, all layers | 98.00% | 2.9e-3 |
+| only MLP in / MLP in and out | 98.59% / 98.36% | 1.5e-3 / 2.1e-3 |
+| only layers 8-23 / 12-23 | 98.34% / 98.50% | 2.0e-3 / 1.9e-3 |
+
+The speed side of the cache idea was good (`tools/probe_kv.py`): at batch 64 its reads run at 239 to 250 GB/s, and half the bytes would save at most
+0.76 ms of a step. Values are more sensitive than keys. Plain rounding of the cache only; published low-bit caches use more careful schemes.
+
 ## 0t. LM head: two steps at batch 64 rejected, the decode head in prefill adopted (Modal L4, 23 December)
 
 **Full evaluation 7.39x**: prefill 6.64x, 6.20x, 6.41x, decode 12.92x and 6.45x; development set 99.82%, KL 1.07e-3. The audit passes. The hard
