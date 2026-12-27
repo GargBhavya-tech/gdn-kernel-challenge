@@ -495,20 +495,23 @@ __global__ void gdn_pack_kernel(const float* __restrict__ S, u32* __restrict__ S
 // All three are local to a head, so a block (one per sequence and head, one thread per value column) needs nothing from
 // the others. p: fused projection rows [qkv 6144 | z 2048 | a 16 | b 16]; y: [B, 2048], the input of the output matmul.
 // The conv outputs and o are rounded to bf16 as if they had been stored.
+// The last 4 conv inputs are a ring [B, 4, 6144]: the input of token n is in row n % 4. A step reads the 3 rows it needs and
+// overwrites the oldest, half the bytes of shifting [B, 6144, 4] by one.
 template <int F>
-__device__ __forceinline__ float conv_step(const u16* p, u64* state, const u64* w, u16* bits) {
+__device__ __forceinline__ float conv_step(const u16* p, u16* ring, const u64* w, int token, u16* bits) {
     const u16 x = F ? to_bf16(half_bits(*p)) : *p;
-    const u64 s = (*state >> 16) | ((u64)x << 48);
-    *state = s;
     float f[4], c[4];
-    unpack4(s, f);
+#pragma unroll
+    for (int m = 0; m < 3; ++m) f[m] = bf_lo(ring[((token + 1 + m) & 3) * 6144]);
+    f[3] = bf_lo(x);
+    ring[(token & 3) * 6144] = x;
     unpack4(*w, c);
     *bits = to_bf16(silu(c[0] * f[0] + c[1] * f[1] + c[2] * f[2] + c[3] * f[3]));
     return bf_lo(*bits);
 }
 
 template <int F>
-__global__ void gdn_layer_kernel(const u16* __restrict__ p, u64* __restrict__ conv, const u64* __restrict__ conv_w,
+__global__ void gdn_layer_kernel(const u16* __restrict__ p, u16* __restrict__ conv, const u64* __restrict__ conv_w,
                                  const float* __restrict__ A_log, const float* __restrict__ dt, u32* __restrict__ Sq,
                                  float* __restrict__ cs, u16* __restrict__ pk, float* __restrict__ pd, float* __restrict__ om,
                                  const long long* __restrict__ pos, const float* __restrict__ norm_w, u16* __restrict__ y,
@@ -523,11 +526,11 @@ __global__ void gdn_layer_kernel(const u16* __restrict__ p, u64* __restrict__ co
     const size_t bi = idx / H;
     const u16* row = p + bi * 8224;
     const int col = h * D + t;
-    u64* cst = conv + bi * 6144 + col;
+    u16* cst = conv + bi * 4 * 6144 + col;
     u32* sp = Sq + idx * SW * D + t;
     u16* kp = pk + idx * LAZY * D + t;
     float* dp = pd + idx * LAZY * D + t;
-    const int slot = (int)((*pos + phase) % LAZY);
+    const int token = (int)*pos, slot = (token + phase) % LAZY;
 
     float kj[LAZY], dj[LAZY], w[LAZY], acc[3 + 2 * LAZY];
     u32 s[SW];                                   // unpacked where it is used
@@ -535,9 +538,9 @@ __global__ void gdn_layer_kernel(const u16* __restrict__ p, u64* __restrict__ co
     for (int m = 0; m < SW; ++m) s[m] = sp[m * D];
     const float c = cs[idx * D + t];
     u16 k_raw, unused;
-    const float q = conv_step<F>(row + col, cst, conv_w + col, &unused);
-    const float k = conv_step<F>(row + 2048 + col, cst + 2048, conv_w + 2048 + col, &k_raw);
-    const float v = conv_step<F>(row + 4096 + col, cst + 4096, conv_w + 4096 + col, &unused);
+    const float q = conv_step<F>(row + col, cst, conv_w + col, token, &unused);
+    const float k = conv_step<F>(row + 2048 + col, cst + 2048, conv_w + 2048 + col, token, &k_raw);
+    const float v = conv_step<F>(row + 4096 + col, cst + 4096, conv_w + 4096 + col, token, &unused);
 #pragma unroll
     for (int j = 0; j < LAZY; ++j) {
         kj[j] = bf_lo(kp[j * D]);
@@ -1052,7 +1055,7 @@ extern "C" int add_norm_launch(void* h, const void* x, const void* w, void* n, i
 extern "C" int gdn_layer_launch(const void* p, void* conv, const void* conv_w, const void* A_log, const void* dt, void* Sq,
                                 void* cs, void* pk, void* pd, void* om, const void* pos, const void* norm_w, void* y, int B,
                                 float eps, int phase, int fmt, void* stream) {
-    LAUNCH(gdn_layer_kernel, B * H, D, (const u16*)p, (u64*)conv, (const u64*)conv_w, (const float*)A_log, (const float*)dt,
+    LAUNCH(gdn_layer_kernel, B * H, D, (const u16*)p, (u16*)conv, (const u64*)conv_w, (const float*)A_log, (const float*)dt,
            (u32*)Sq, (float*)cs, (u16*)pk, (float*)pd, (float*)om, (const long long*)pos, (const float*)norm_w, (u16*)y, phase,
            eps);
     return (int)cudaGetLastError();

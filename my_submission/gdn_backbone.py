@@ -86,7 +86,7 @@ class _State:
     def __init__(self, bb, B, cap):
         dev = bb.embed.device
         self.key, self.graph, self.logits = (B, cap), None, None
-        self.conv = {i: torch.zeros(B, 6144, 4, dtype=BF16, device=dev) for i in bb.gdn_layers}
+        self.conv = {i: torch.zeros(B, 4, 6144, dtype=BF16, device=dev) for i in bb.gdn_layers}      # token n in row n % 4
         if cap:                                  # recurrent states, see gdn_layer in gdn_kernels.cu
             def z(*shape, dtype=torch.float32):
                 return {i: torch.zeros(B, 16, *shape, dtype=dtype, device=dev) for i in bb.gdn_layers}
@@ -266,6 +266,8 @@ class Backbone:
         S = torch.empty(B, 16, 128, 128, dtype=torch.float32, device=dev)
         G.gdn_prefill_any(qkv.data_ptr(), pp + A_OFF, pp + B_OFF, A, dt, o.data_ptr(), S.data_ptr(), B, T, ZAB, f)
         if st.key[1]:                            # decode steps will follow
+            c = st.conv[i][b0:b0 + B]            # conv1d_prefill wrote [B, 6144, 4], oldest first
+            c.copy_(c.reshape(B, 6144, 4).roll(T % 4, 2).transpose(1, 2))
             G.gdn_pack(S.data_ptr(), st.sq[i][b0:].data_ptr(), st.cs[i][b0:].data_ptr(), st.om[i][b0:].data_ptr(), B)
         del S, qkv
         G.gated_rmsnorm(o.data_ptr(), pp, L["norm_w"].data_ptr(), y.data_ptr(), rows * 16, self.d.eps, ZAB // 4, f)

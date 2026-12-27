@@ -80,7 +80,7 @@ if __name__ == "__main__":
 
     # the whole decode layer: separate kernels against the fused one and against the reference, over 40 steps
     for fmt, mm in ((0, BF), (1, FP)):
-        B, eps, T0 = 2, 1e-6, 20
+        B, eps, T0 = 2, 1e-6, 21
         A, dt = params()
         w, nw = (torch.randn(6144, 4) * .5).to(BF), torch.rand(D) + .5
         inp = prefill_inputs(B, T0)[:3] + (A, dt)
@@ -92,6 +92,7 @@ if __name__ == "__main__":
             K["gdn_pack"](S0, s[0], s[1], s[4], B)
         cb = torch.randn(B, 6144, 4).to(BF)
         cr, Sr = cb.clone(), S0.clone()
+        cb = cb.roll(T0 % 4, 2).transpose(1, 2).contiguous()                  # the ring of the fused kernel
         yb_all, yr_all = [], []
         for step in range(40):
             pos = torch.tensor([T0 + step])
@@ -106,6 +107,6 @@ if __name__ == "__main__":
             yr = R.gated_rmsnorm(oo.reshape(-1, D), pf[:, 6144:8192].reshape(-1, D), nw, eps).view(B, 2048)
             yb_all.append(yb), yr_all.append(yr)
         yb, yr = (torch.stack(x).float() for x in (yb_all, yr_all))
-        check(f"decode layer fmt {fmt}: conv state", cb, cr, 0)
+        check(f"decode layer fmt {fmt}: conv state", cb.transpose(1, 2).roll(-((T0 + 40) % 4), 2), cr, 0)
         check(f"decode layer fmt {fmt}: fused vs reference", yb, yr, 1e-2)
 
