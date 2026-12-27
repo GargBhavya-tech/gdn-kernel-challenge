@@ -1,0 +1,3 @@
+   score: context 1024 0.806 ms (250 GB/s), context 512 0.437 ms
+   value: context 1024 0.843 ms (239 GB/s), context 512 0.451 ms
+   upper bound of the saving with half the bytes: 0.762 ms per step

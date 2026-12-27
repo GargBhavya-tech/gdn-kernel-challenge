@@ -52,6 +52,8 @@ STEPS = {
               " my_submission/gdn_kernels.cu 2>/tmp/e$a && echo sm_$a compiles || { echo sm_$a FAILED; cat /tmp/e$a; } & done; wait", 900),
     "gemm88": ("python tools/bench_gemm88.py", 900),                                  # rejected int8 x int8 prefill matmul
     "ab": ("python tools/ab_l4.py ab_old my_submission", 1800),                       # scored scenarios, old against new folder
+    "ab_prev": ("python tools/ab_l4.py ab_prev my_submission", 1800),
+    "same": ("python tools/same_output.py ab_prev ab_prev my_submission", 1200),     # bit-identical logits?
     "hard": ("python tools/hard_acc.py", 2400),                                       # hard accuracy test, cost of each approximation
     "hard_quick": ("python tools/hard_acc.py --quick", 1500),
     "hard_quant": ("python tools/hard_acc.py --quant", 2400),                         # ways to choose the int8 weights
@@ -67,6 +69,9 @@ STEPS = {
     "hard_old": ("SUBMISSION=ab_old python tools/hard_acc.py --own", 1500),          # hard_own for the folder ab_old
     "head": ("python tools/probe_head.py", 900),                                     # two-step LM head at batch 64: speed, candidates, KL
     "tune_head": ("python tools/tune_head.py", 900),                                 # variants of the int4 scan at batch 64
+    "kv": ("python tools/hard_acc.py --kv", 2400),                                   # accuracy with 4 to 6 bits in the key/value cache (simulated)
+    "w6": ("python tools/hard_acc.py --w6", 2400),                                   # accuracy with 6-bit layer weights (simulated)
+    "kv_time": ("python tools/probe_kv.py", 900),                                    # how much of a batch-64 step the cache reads cost
     "tune": ("python tools/tune_pipe.py", 1200),                                     # what each part of the prefill kernel costs
     "tune_new": ("python tools/tune_pipe.py new", 1200),                             # block inverse and wide loads in that kernel
     "tune_more": ("python tools/tune_pipe.py more", 1200),                           # second round of candidates

@@ -1,0 +1,44 @@
+Using the latest cached version of the dataset since Salesforce/wikitext couldn't be found on the Hugging Face Hub (offline mode is enabled).
+Found the latest cached dataset configuration 'wikitext-2-raw-v1' at /models/hf/datasets/Salesforce___wikitext/wikitext-2-raw-v1/0.0.0/b08601e04326c79dfdd32d625aee71d232d685c3 (last modified on Fri Dec 18 17:55:31 2026).
+   plain text            3392 positions | top-1 ours 0.9926, floor 0.9935 | KL ours 1.11e-03, floor 6.87e-04 max 1.66e-02
+   code                  3392 positions | top-1 ours 0.9968, floor 0.9929 | KL ours 9.91e-04, floor 6.22e-04 max 3.15e-02
+   numbers, csv, json    3392 positions | top-1 ours 0.9976, floor 0.9888 | KL ours 7.78e-04, floor 7.57e-04 max 7.33e-02
+   12 languages          3392 positions | top-1 ours 0.9923, floor 0.9929 | KL ours 9.91e-04, floor 5.83e-04 max 8.98e-02
+   high temperature      3392 positions | top-1 ours 0.9823, floor 0.9873 | KL ours 1.41e-03, floor 6.63e-04 max 1.97e-02
+   random tokens         3392 positions | top-1 ours 0.9805, floor 0.9844 | KL ours 1.41e-03, floor 6.39e-04 max 1.13e-02
+   repeated patterns     3392 positions | top-1 ours 1.0000, floor 1.0000 | KL ours 3.66e-05, floor 2.89e-05 max 7.54e-03
+   copy from far back    3392 positions | top-1 ours 0.9968, floor 0.9782 | KL ours 2.48e-04, floor 3.38e-04 max 8.47e-03
+   chat markup           3392 positions | top-1 ours 0.9991, floor 0.9976 | KL ours 2.36e-04, floor 2.28e-04 max 9.90e-03
+   mixed batches         3200 positions | top-1 ours 0.9906, floor 0.9853 | KL ours 8.61e-04, floor 5.89e-04 max 4.08e-02
+   prompts of 4096       1024 positions | top-1 ours 0.9951, floor 0.9980 | KL ours 1.05e-03, floor 5.85e-04 max 3.69e-02
+== top-1 by input and batch size, ours / noise floor (limit 0.98)
+   plain text           B=1 0.9896 / 0.9948 | B=2 0.9844 / 0.9922 | B=16 0.9948 / 0.9961 | B=64 0.9937 / 0.9927
+   code                 B=1 0.9948 / 0.9948 | B=2 0.9974 / 0.9974 | B=16 1.0000 / 0.9922 | B=64 0.9956 / 0.9922
+   numbers, csv, json   B=1 1.0000 / 1.0000 | B=2 1.0000 / 0.9870 | B=16 0.9987 / 0.9857 | B=64 0.9966 / 0.9893
+   12 languages         B=1 0.9844 / 0.9844 | B=2 0.9922 / 0.9922 | B=16 0.9935 / 0.9870 | B=64 0.9927 / 0.9961
+   high temperature     B=1 0.9635 / 0.9740 | B=2 0.9688 / 0.9792 | B=16 0.9896 / 0.9935 | B=64 0.9839 / 0.9878
+   random tokens        B=1 0.9740 / 0.9896 | B=2 0.9766 / 0.9844 | B=16 0.9766 / 0.9870 | B=64 0.9834 / 0.9829
+   repeated patterns    B=1 1.0000 / 1.0000 | B=2 1.0000 / 1.0000 | B=16 1.0000 / 1.0000 | B=64 1.0000 / 1.0000
+   copy from far back   B=1 0.9896 / 0.9583 | B=2 0.9974 / 0.9792 | B=16 0.9935 / 0.9740 | B=64 0.9985 / 0.9814
+   chat markup          B=1 1.0000 / 1.0000 | B=2 1.0000 / 1.0000 | B=16 0.9974 / 0.9974 | B=64 0.9995 / 0.9971
+   mixed batches        B=2 0.9766 / 0.9870 | B=16 0.9948 / 0.9831 | B=64 0.9917 / 0.9858
+   prompts of 4096      B=1 0.9922 / 1.0000 | B=2 0.9961 / 0.9961 | B=8 0.9961 / 0.9980
+== errors by how far the base model's best token leads its second (logits)
+   lead 0.00 to 0      our version 8 wrong of 1397 | noise floor 62 wrong of 1397
+   lead 0.00 to 0.13   our version 230 wrong of 2880 | noise floor 266 wrong of 2880
+   lead 0.13 to 0.26   our version 7 wrong of 2224 | noise floor 7 wrong of 2224
+   lead 0.26 to 0.51   our version 0 wrong of 3512 | noise floor 0 wrong of 3512
+   lead 0.51 to 1.01   our version 0 wrong of 4627 | noise floor 0 wrong of 4627
+   lead 1.01 to 1e+09  our version 0 wrong of 20112 | noise floor 0 wrong of 20112
+== 4096-token prompt, batch 1, KL by decode step: 0-63: 1.66e-03, 64-127: 1.31e-03, 128-191: 7.66e-04, 192-255: 2.54e-03
+== which approximation costs what (all inputs): top-1 and KL
+                                       B=1                 B=2                 B=16                B=64                all
+   noise floor                         0.9899 5.63e-04     0.9902 4.80e-04     0.9896 5.04e-04     0.9905 5.20e-04     0.9904 5.15e-04     
+   our version                         0.9889 1.53e-03     0.9897 7.90e-04     0.9939 7.54e-04     0.9936 7.67e-04     0.9930 8.14e-04     
+   kv 4 bits, scale per 32             0.9299 1.86e-02     0.9348 1.64e-02     0.9349 1.57e-02     0.9287 1.72e-02     0.9315 1.68e-02     
+   kv 4 bits, scale per 64             0.9289 2.22e-02     0.9265 1.93e-02     0.9286 1.95e-02     0.9201 2.08e-02     0.9238 2.04e-02     
+   keys 4 bits, scale per 32           0.9718 5.06e-03     0.9753 3.89e-03     0.9764 3.68e-03     0.9764 3.77e-03     0.9761 3.87e-03     
+   values 4 bits, scale per 32         0.9425 1.45e-02     0.9451 1.30e-02     0.9452 1.25e-02     0.9370 1.38e-02     0.9406 1.34e-02     
+   kv 5 bits, scale per 64             0.9627 6.63e-03     0.9673 5.11e-03     0.9673 4.84e-03     0.9658 5.30e-03     0.9664 5.25e-03     
+   kv 6 bits, scale per 256            0.9733 3.81e-03     0.9819 2.60e-03     0.9818 2.49e-03     0.9789 2.68e-03     0.9797 2.70e-03     
+HARDDONE
