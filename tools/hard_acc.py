@@ -6,7 +6,9 @@ near-ties), random tokens, repeated patterns, copying from far back, chat markup
 batch 1, 2, 16 and 64, against the base model as in the official check (tie-aware top-1 and KL, teacher-forced).
 "noise floor" is the organizers' own pipeline with our five kernels: exact math in bf16, only rounding differs. What we lose beyond
 it comes from our approximations; the other rows switch them off one by one.
-    python tools/hard_acc.py [--quick] [--quant | --own]      # --quant: ways to choose the int8 weights, --own: only ours"""
+    python tools/hard_acc.py [--quick] [--quant | --own | --kv | --w6]
+--quant: ways to choose the int8 weights, --own: only ours, --kv: fewer bits in the key/value cache, --w6: 6-bit layer weights
+(--kv and --w6 are simulated: the coarser values are stored in the int8 formats, so only accuracy is meaningful)"""
 import glob
 import json
 import os
@@ -173,12 +175,83 @@ if "--quant" in sys.argv:                                         # the backbone
         "gptq layers and heads": dict(q8=gq, head4=g4),
         "all weights unquantized": VARIANTS["all weights unquantized"],
     }
+if "--kv" in sys.argv:
+    VARIANTS = {"our version": {}}
+    for label, kb, vb, g in (("kv 4 bits, scale per 32", 4, 4, 32), ("kv 4 bits, scale per 64", 4, 4, 64), ("keys 4 bits, scale per 32", 4, 8, 32),
+                             ("values 4 bits, scale per 32", 8, 4, 32), ("kv 5 bits, scale per 64", 5, 5, 64), ("kv 6 bits, scale per 256", 6, 6, 256)):
+        VARIANTS[label] = dict(kv=(kb, vb, g))
+if "--w6" in sys.argv:
+    import inspect
+    import gdn_quant
+    src = inspect.getsource(gdn_quant)                            # the same GPTQ with a free number of bits
+    for a, b in (("clamp(-8, 7)", "clamp(-(2 ** (bits - 1)), 2 ** (bits - 1) - 1)"), ("lo, hi = -8 if bits == 4 else -127,", "lo, hi = -127 if bits == 8 else -(2 ** (bits - 1)),")):
+        assert src.count(a) == 1, a
+        src = src.replace(a, b)
+    Q6 = {}
+    exec(src, Q6)
+    mom, groups, q6 = Q6["_moments"](bb), {}, {}
+    for L in bb.layers:
+        for k in ("proj", "mlp", "down", "out"):
+            groups.setdefault((k, L[k].shape), []).append(L[k])
+    for (k, _), ws in groups.items():
+        q, s = Q6["_gptq"](torch.stack([(w if k == "out" else w.t()).float() for w in ws]), torch.stack([mom.pop(id(w)) for w in ws]), 6)
+        for w, a, b in zip(ws, q, s):
+            q6[id(w)] = Q6["_pack"](a, b, 8)
+        del q, s
+    del mom
+    torch.cuda.empty_cache()
+    only = lambda t: dict(q8={i: q6[i] if i in q6 and t(*kind[i]) else v for i, v in bb.q8.items()})
+    VARIANTS = {"our version": {}, "6 bits: all layers": only(lambda i, k: True), "6 bits: mlp in": only(lambda i, k: k == "mlp"),
+                "6 bits: mlp in and out": only(lambda i, k: k in ("mlp", "down")), "6 bits: layers 8-23": only(lambda i, k: i > 7),
+                "6 bits: layers 12-23": only(lambda i, k: i > 11)}
 if "--own" in sys.argv:
     VARIANTS = {"our version": {}}
 OWN = (bb.q8, bb.head4)
 
 
+def coarse(x, bits, g):
+    """int8 cache entries x [.., 256] rounded to `bits` with one scale per g channels, back in the int8 format"""
+    if bits == 8:
+        return x
+    f = x.float().unflatten(-1, (-1, g))
+    s = f.abs().amax(-1, keepdim=True).clamp(min=1) / (2 ** (bits - 1) - 1)
+    return ((f / s).round() * s).round().flatten(-2).to(torch.int8)
+
+
+CACHE, SCORE, KV = CLS._cache, BB.G.attn8_score, [None]
+
+
+def cache_kv(self, i, st, kc, vc, T, b0):
+    CACHE(self, i, st, kc, vc, T, b0)
+    if KV[0] and st.key[1]:
+        for x, bits in ((st.k[i], KV[0][0]), (st.v[i], KV[0][1])):
+            for b in range(b0, b0 + kc.shape[0]):                 # one sequence at a time: little memory
+                x[b, :, :T] = coarse(x[b, :, :T], bits, KV[0][2])
+
+
+def score_kv(q, k, *rest):
+    """runs just after the new token was written and before anything is read"""
+    if KV[0]:
+        st, i = next((s, i) for s in LIVE for i in s.k if s.k[i].data_ptr() == k)
+        for x, bits in ((st.k[i], KV[0][0]), (st.v[i], KV[0][1])):
+            x.index_copy_(2, st.pos, coarse(x.index_select(2, st.pos), bits, KV[0][2]))
+    return SCORE(q, k, *rest)
+
+
+LIVE, INIT = [], BB._State.__init__
+
+
+def init(self, *a):
+    INIT(self, *a)
+    LIVE[:] = [self]
+
+
+if "--kv" in sys.argv:
+    CLS._cache, BB.G.attn8_score, BB._State.__init__ = cache_kv, score_kv, init
+
+
 def use(v):
+    KV[0] = v.get("kv")
     CLS._linear, CLS._head = v.get("lin", LIN), v.get("head", HEAD)
     BB.HEAD_MARGIN = v.get("margin", NOW[3])
     bb.q8, bb.head4 = v.get("q8", OWN[0]), v.get("head4", OWN[1])
