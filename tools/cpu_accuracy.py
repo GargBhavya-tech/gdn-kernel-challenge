@@ -8,8 +8,8 @@ are read from disk per layer, so memory stays small). Matmuls are computed in fp
 All positions of a prompt are compared: tie-aware top-1 and KL, as in evaluate.py. `noise` models another correct
 implementation: a relative error before rounding, which flips some bf16 roundings as different kernels do.
 
-The recorded results used two papers (PDFs) saved on the author's PC. They are not in the repository: elsewhere only
-data/eval_text.txt is read, and a run that needs more tokens than it has stops at the assertion in text_tokens.
+The recorded results used two papers (PDFs) that are not in the repository. To use your own, put PDFs into a folder and set
+TEXT_PDFS to it. Without it only data/eval_text.txt is read, and a run that needs more tokens stops at the assertion in text_tokens.
 """
 import glob
 import os
@@ -215,12 +215,11 @@ def lazy(M, fmt, rank_q=0, rank_k=0, keep=0.0):
 
 
 def text_tokens(n):
-    """Two papers saved on the author's PC (skipped where missing), then the handout's evaluation text."""
-    from pypdf import PdfReader
+    """The PDFs in the folder TEXT_PDFS, if it is set, then the handout's evaluation text."""
     from tokenizers import Tokenizer
-    base = os.path.expanduser("~/.claude/projects/C--Master-Brain-Projects-gdn-kernel-challenge")
     txt = []
-    for f in sorted(glob.glob(os.path.join(base, "*", "tool-results", "webfetch-17960631*.pdf"))):
+    for f in sorted(glob.glob(os.path.join(os.environ["TEXT_PDFS"], "*.pdf"))) if "TEXT_PDFS" in os.environ else []:
+        from pypdf import PdfReader
         t = " ".join(p.extract_text() for p in PdfReader(f).pages[:14])
         txt.append(re.sub(r"\s+", " ", re.sub(r"/uni\w+", " ", t)))
     txt.append(open("data/eval_text.txt", encoding="utf8").read())
