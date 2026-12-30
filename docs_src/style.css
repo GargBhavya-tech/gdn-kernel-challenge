@@ -1,0 +1,11 @@
+@page{size:A4;margin:12mm 16mm}
+body{font:9.7pt/1.38 'Segoe UI',Arial,sans-serif;color:#111;margin:0}
+h1{font-size:16pt;margin:0 0 .5mm}h1 code{font-size:16pt}
+.sub{color:#444;margin:0 0 2mm;font-size:10pt}
+h2{font-size:11pt;margin:2.6mm 0 1mm;border-bottom:.6pt solid #999}
+p{margin:0 0 1.5mm}ul{margin:0 0 1.5mm;padding-left:5mm}li{margin-bottom:.7mm}
+code{font:8.8pt Consolas,monospace}
+table{border-collapse:collapse;margin:1mm 0 1.6mm;font-size:9.1pt}
+td,th{border:.5pt solid #aaa;padding:.6mm 2.2mm;text-align:right;vertical-align:top}th{background:#eee}
+td:first-child,th:first-child,.t td,.t th{text-align:left}
+pre{font:8.7pt/1.35 Consolas,monospace;background:#f4f4f4;padding:1.5mm 2mm;margin:0 0 1.5mm}

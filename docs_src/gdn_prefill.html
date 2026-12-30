@@ -1,27 +1,32 @@
-<!doctype html><meta charset=utf-8><title>gdn_prefill</title><style>@page{size:A4;margin:8mm 13mm}body{font:8.7pt/1.21 'Segoe UI',Arial,sans-serif;color:#111;margin:0}
-h1{font-size:15pt;margin:0 0 1mm}h1 code{font-size:15pt}.sub{color:#444;margin:0 0 2mm;font-size:9pt}
-h2{font-size:10.8pt;margin:2.6mm 0 1mm;border-bottom:0.6pt solid #999}p{margin:0 0 1.4mm}ul{margin:0 0 1.4mm;padding-left:5mm}li{margin-bottom:.7mm}
-code{font:8.7pt Consolas,monospace}table{border-collapse:collapse;margin:1mm 0 1.5mm;font-size:8.9pt}td,th{border:.5pt solid #aaa;padding:.7mm 2.2mm;text-align:right}th{background:#eee}td:first-child,th:first-child{text-align:left}
-pre{font:8.6pt/1.3 Consolas,monospace;background:#f4f4f4;padding:1.5mm 2mm;margin:0 0 1.5mm}</style>
-<h1><code>gdn_prefill</code></h1><p class=sub>CUDA C++ in <code>gdn_kernels.cu</code>: <code>gdn_pipe_kernel</code> on GPUs with bf16 tensor cores (sm_80 and newer, so the L4). Older GPUs use <code>gdn_tc16_*</code> (2 or more sequences) or <code>gdn_coef_kernel</code> + <code>gdn_prefill_kernel</code></p>
-<h2>What it computes</h2><p>The gated delta rule over a whole prompt from S = 0: every o<sub>t</sub> and the final 128×128 fp32 state per head. Specialized for H = 16, D = 128; any B and T (a short last chunk is padded with tokens that neither decay nor update).
-Tokens go in chunks of 16. K, Q, V hold a chunk's raw rows, D_t is the decay over tokens 0..t, D_ts over s+1..t, rk and rq the reciprocal norms (rq includes 1/sqrt(128)):</p>
-<pre>L_ts  = beta_t rk_t^2 D_ts (k_t.k_s), s &lt; t     Linv = (I + L)^-1     M_ts = rq_t D_ts (q_t.k_s), s &lt;= t
-y^T   = Linv [ rk_t beta_t (v_t - D_t rk_t S^T k_t) ]_t         (y_t is rk_t times the update delta_t)
-o_t   = D_t rq_t S^T q_t + sum_s M_ts y_s               S &lt;- D_15 S + sum_s D_15,s k_s y_s^T</pre>
-<h2>How the work is divided</h2><p>One block of 12 warps owns one head of one sequence for the whole prompt and runs a pipeline over the chunks in shared memory. In step n:</p><ul>
-<li><b>State warps apply chunk n.</b> Each owns 16 value columns and keeps its 128×16 part of S in registers as 16 fp32 accumulators of a tensor-core multiply (<code>mma.sync m16n8k16</code>, bf16). Two accumulators, rounded to bf16, are exactly one operand of the next multiply, so reading S moves no data. S<sup>T</sup>K, S<sup>T</sup>Q, the products with the inverse and M, and the state update all run this way.</li>
-<li><b>Helper warps compute the coefficients of chunk n+1</b>: K K<sup>T</sup> and Q K<sup>T</sup> on tensor cores, then L, M and the scalars, every entry on its own. Only t ≥ s is needed, so three of the four 16×8 tiles of K K<sup>T</sup> and Q K<sup>T</sup> are computed.</li>
-<li><b>Block inverse.</b> Only the triangular inverse is serial. With I + L = [A 0; B C] in 8×8 blocks, one helper warp solves for A<sup>-1</sup>, C<sup>-1</sup> and -C<sup>-1</sup>B at once, in 7 serial steps instead of 15. The state warps compute y<sub>0-7</sub> from A<sup>-1</sup>, then y<sub>8-15</sub> from y<sub>0-7</sub> and the other two blocks: the same two multiplies as with a full inverse.</li>
-<li><b>Helper warps load chunk n+2</b> with 16-byte loads. A load has a whole step to arrive, so its latency is hidden.</li>
-<li>With 2 or more sequences a block has 8 state and 4 helper warps. With one sequence only 16 heads exist, so each head is split over two blocks with 4 state and 8 helper warps. The choice depends on batch size and GPU only.</li></ul>
-<h2>Data movement and precision</h2><ul>
-<li>Each input is read once (q and k twice when a head is split), o and S are written once, and there is no scratch buffer.</li>
-<li><b>Shared-memory banks.</b> Token t's row is rotated by 4t words. Without this, the eight rows an operand load touches share a bank. The 128 key dimensions are ordered so that one 16-byte load brings a lane its operands for two multiplies.</li>
-<li>Operands are bf16; all sums, the scalars and the state are fp32. <code>__launch_bounds__</code> keeps a block's registers within one SM.</li></ul>
-<h2>Measured performance</h2><p><b>Speedup: 53.58x</b>, the geometric mean over the scored shapes against the baseline. NVIDIA L4 (the scoring GPU), CUDA 13.0, PyTorch 2.14, the handout's <code>evaluate.py</code> with the scored shapes, full run.</p><table><tr><th>Shape</th><th>64×512</th><th>1×16384</th></tr><tr><td>Baseline, ms</td><td>115.12</td><td>94.72</td></tr><tr><td>Our time, ms</td><td>2.651</td><td>1.433</td></tr><tr><td>Speedup</td><td>43.43x</td><td>66.09x</td></tr></table>
-<p>On a Tesla T4, which has no bf16 tensor cores, the kernels for older GPUs reach 7.52x (1×4096, 4×2048 and 1×16384).</p>
-<p>Correctness: all <code>evaluate.py</code> cases and all 18 layers of real activations pass. Worst relative L2 error 3.6e-3 (o) and 2.7e-3 (state), limit 1.5e-2.</p>
-<h2>Why it is fast, and what limits it</h2><p>The baseline forms chunk matrices of 64 tokens, solves two triangular systems per chunk in fp32 and keeps every intermediate in GPU memory. Here the state stays in registers for the whole prompt, the multiplies run on tensor cores, loads overlap with arithmetic, and only a 7-step triangular inverse is serial.</p>
-<p>At 64×512 the kernel moves 604 MB in 2.65 ms, about 228 GB/s against the L4's theoretical 300 GB/s, the rate our other kernels reach, so we take memory to be the limit. Removing all helper work there saves nothing. With one sequence the helpers still matter: without them 1×16384 would take about 30% less time.</p>
-<h2>Own work and existing code</h2><p>All kernels and launchers are our own. The chunkwise delta rule with its triangular system is from Yang et al. (ICLR 2025), also used by the handout's reference. Existing code used: the handout's <code>gdnbench.cuda.load_cuda</code> (nvcc build, ctypes), PyTorch for output allocation, and conversions from NVIDIA's <code>cuda_bf16.h</code> / <code>cuda_fp16.h</code>.</p>
+<!doctype html><html lang=en><meta charset=utf-8><title>gdn_prefill</title><link rel=stylesheet href=style.css><style>@page{margin:9mm 14mm}body{font-size:9pt;line-height:1.27}h2{margin:2mm 0 .8mm}li{margin-bottom:.4mm}pre{font-size:8.4pt}</style>
+<h1><code>gdn_prefill</code></h1><p class=sub>Runs a whole prompt through the model's memory, 16 tokens at a time.</p>
+<h2>What it does</h2>
+<p>A Gated DeltaNet layer remembers the text in a table of 128 × 128 numbers, the state S. Each of the 16 heads has its own. Every token fades the table a little, corrects it with something new, and reads an answer from it (<code>gdn_decode.pdf</code> explains one such step). This kernel does it for a whole prompt, starting from an empty table. It returns the answer of every token and the final table. The 16 heads and the size of 128 are fixed. Any number of sequences (B) and any length (T) work.</p>
+<p><b>The problem:</b> every token needs the table that the token before it left behind. That forces the work into a line, one token after another, while a GPU is only fast when it does many things at once.</p>
+<p><b>The way out:</b> take 16 tokens together. Their effect on each other fits into a small 16 × 16 triangle, L. Once that triangle is solved, all 16 tokens can use the big table at the same time:</p>
+<pre>L_ts = beta_t rk_t^2 D_ts (k_t.k_s), s &lt; t    Linv = (I + L)^-1    M_ts = rq_t D_ts (q_t.k_s), s &lt;= t
+y^T  = Linv [ rk_t beta_t (v_t - D_t rk_t S^T k_t) ]_t       (what each token writes, times rk_t)
+o_t  = D_t rq_t S^T q_t + sum_s M_ts y_s               S &lt;- D_15 S + sum_s D_15,s k_s y_s^T</pre>
+<p>Here k, q and v are a token's key, query and value. D_t is the fading over tokens 0 to t, D_ts over tokens s+1 to t. rk and rq scale k and q to a standard length.</p>
+<h2>How we split the work</h2>
+<p>One block of 12 warps (teams of 32 threads) keeps one head for the whole prompt. It works like an assembly line, with three groups of 16 tokens in progress at any time:</p>
+<table class=t><tr><th>Who</th><th>What they do in step n</th></tr>
+<tr><td>State warps</td><td>use group n: read the table, work out the answers, update the table</td></tr>
+<tr><td>Helper warps</td><td>prepare group n + 1: build L and M, solve the triangle</td></tr>
+<tr><td>The same helpers</td><td>order group n + 2 from GPU memory, so it has arrived when it is needed</td></tr></table><ul>
+<li>State warps never put the table down. Each one holds 16 of its columns in registers, the fastest memory. These registers are also where the tensor cores, the GPU's matrix units, add up their results (<code>mma.sync m16n8k16</code>). Rounded to bf16, they are the input of the next multiplication, so using the table moves no data.</li>
+<li>Only the triangle must be solved in order. We cut it into 8 × 8 pieces and solve them side by side, in 7 steps instead of 15.</li>
+<li>With 2 or more sequences, a block has 8 state warps and 4 helpers. One sequence has only 16 heads, too few to fill the GPU, so two blocks share each head, with 4 state warps and 8 helpers each.</li></ul>
+<h2>How the numbers move</h2><ul>
+<li>Every input is read once (q and k twice if two blocks share a head). Answers and the final table are written once.</li>
+<li>Shared memory has 32 doors, called banks. If many threads want the same door, they queue. We shift each token's row by a few places so that they use different doors.</li>
+<li>The tensor cores take 16-bit numbers (bf16). All sums and the table itself use 32 bits (fp32).</li></ul>
+<h2>Results</h2>
+<p>NVIDIA L4 (the scoring GPU), CUDA 13.0, PyTorch 2.14, <code>evaluate.py</code> with the scored shapes. The average speedup is <b>53.58x</b> (geometric mean).</p>
+<table><tr><th>B × T</th><th>Baseline, ms</th><th>Ours, ms</th><th>Speedup</th></tr><tr><td>64 × 512</td><td>115.12</td><td>2.651</td><td>43.43x</td></tr><tr><td>1 × 16384</td><td>94.72</td><td>1.433</td><td>66.09x</td></tr></table>
+<p>All correctness cases pass, and so do real inputs from all 18 layers. The largest relative L2 error is 3.6e-3 for the answers and 2.7e-3 for the table. The limit is 1.5e-2.</p>
+<h2>Why it is fast, and what limits it now</h2>
+<p>The baseline takes 64 tokens at a time, solves two triangles per group, and stores every step in GPU memory. In our kernel the table stays in registers from the first token to the last, the tensor cores do the multiplications, and new data arrives while the old is being used.</p>
+<p>At 64 × 512 the limit is memory speed: 604 MB in 2.65 ms, about 228 GB per second, like our other kernels. The L4 can do 300 on paper. With one sequence, the helpers still cost time. Without their work, 1 × 16384 would take about 30% less.</p>
+<h2>What is ours and what is not</h2>
+<p>We wrote all the kernels and the code that starts them (<code>gdn_pipe_kernel</code> in <code>gdn_kernels.cu</code>; GPUs older than sm_80 use <code>gdn_tc16_*</code> or <code>gdn_coef_kernel</code> with <code>gdn_prefill_kernel</code>). Working in groups of tokens with a triangle comes from Yang et al. (ICLR 2025), and the handout's reference does it too. We use the handout's <code>load_cuda</code> to compile, PyTorch to allocate the output, and NVIDIA's <code>cuda_bf16.h</code> and <code>cuda_fp16.h</code> to convert numbers.</p>

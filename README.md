@@ -1,10 +1,17 @@
 # Gated DeltaNet Kernel Challenge
 
-Our entry for the Gated DeltaNet Kernel Challenge: five CUDA C++ kernels and a backbone that run Qwen3.5-0.8B 7.39x faster than the
-baseline on an NVIDIA L4 (geometric mean of the five scored scenarios), with every correctness check passing.
+This is our entry for the Gated DeltaNet Kernel Challenge. The task: make a small language model, Qwen3.5-0.8B, run as fast as possible on a GPU
+without changing its answers.
 
-**The submission is [`my_submission/`](my_submission/). Start with its [README](my_submission/README.md):** how to run it, all results, and
-how each part works.
+We wrote five GPU programs (kernels) and a new version of the whole model around them. On an NVIDIA L4 the model runs **7.39x faster** than the
+baseline, and every correctness check passes.
+
+**Our submission is the folder [`my_submission/`](my_submission/). Start with its [README](my_submission/README.md).** It explains the idea in one
+minute, how to run it, all results, and how each part works.
+
+## Run it
+
+You need an NVIDIA GPU (we used an L4) and the CUDA toolkit. From this folder:
 
 ```bash
 pip install -r requirements.txt
@@ -14,26 +21,26 @@ python evaluate.py my_submission
 
 ## What is in this repository
 
-| Path | Content |
+| Path | What it is |
 |---|---|
-| `my_submission/` | The submission: code, README and the one-page PDFs |
-| `evaluate.py`, `gdnbench/`, `data/`, `examples/`, `submission_template/`, `profile_slots.py`, `CODEBASE.md` | The organizers' handout, code unchanged |
-| `docs_src/` | HTML sources of the PDFs |
-| `tools/` | Our measurement and test scripts. `l4_eval.py` runs `evaluate.py` with the scored shapes, `make_package.py` builds the zip |
-| `modal_l4.py` | Runs those scripts on an L4 through Modal |
-| `experiments/` | Variants that we measured, not part of the submission |
-| `REPORT.md`, `notes/` | Development log, notes and raw logs of the L4 runs |
+| `my_submission/` | Our submission: the code, its README and the one-page PDFs |
+| `evaluate.py`, `gdnbench/`, `data/`, `examples/`, `submission_template/`, `profile_slots.py`, `CODEBASE.md` | The organizers' handout. We did not change its code |
+| `docs_src/` | The HTML files the PDFs are made from |
+| `tools/` | Our scripts for testing and timing. `l4_eval.py` runs `evaluate.py` with the scored sizes, and `make_package.py` builds the zip |
+| `modal_l4.py` | Runs those scripts on a rented L4 through Modal |
+| `experiments/` | Ideas we tried and measured. They are not part of the submission |
+| `REPORT.md`, `notes/` | Our work log, notes and the raw output of the L4 runs |
 
-## Reproduce the numbers
+## Get our numbers yourself
 
-On an L4, from this directory:
+On an L4, from this folder:
 
 ```bash
-python tools/l4_eval.py my_submission      # the shapes and scenarios of the final scoring
-python evaluate.py my_submission           # the handout's own shapes
+python tools/l4_eval.py my_submission      # the sizes used in the final scoring
+python evaluate.py my_submission           # the sizes in the handout
 ```
 
-Or from any machine with a Modal account:
+Or from any computer with a Modal account:
 
 ```bash
 modal run modal_l4.py --steps build,full
